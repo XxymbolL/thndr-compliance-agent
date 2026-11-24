@@ -26,6 +26,7 @@ def _context(github, repository, *, refresh=False):
     tools = EvidenceTools(github, snapshot)
     st.session_state["review_tools"] = tools
     st.session_state.pop("assessment_result", None)
+    st.session_state.pop("assessment_control", None)
     st.session_state["chat_history"] = ()
     return tools
 
@@ -41,58 +42,90 @@ def _matches_selection(repository_url):
     return tools.snapshot.repository.full_name.casefold() == selected.full_name.casefold()
 
 
-def _render_assessment(result):
+def _assessment_overview(result):
     snapshot = result.snapshot
-    controls = result.controls
-    st.caption(f"{snapshot.repository.full_name} · {snapshot.default_branch} · {snapshot.commit_sha}")
-    counts = {status: sum(finding.status == status for _, _, finding in controls)
+    counts = {status: sum(finding.status == status for _, _, finding in result.controls)
               for status in ("PASS", "FAIL", "UNKNOWN")}
     chips = "".join(
         f'<span class="th-status-chip th-status-{status.lower()}">{count} {status}</span>'
         for status, count in counts.items()
     )
-    st.markdown(f'<div class="th-status-row">{chips}</div>', unsafe_allow_html=True)
-    st.caption(f"Assessed {result.assessed_at.isoformat(timespec='seconds')}")
-    st.download_button(
-        "Download Markdown report",
-        render_markdown(result),
-        file_name=f"{snapshot.repository.owner}-{snapshot.repository.name}-{snapshot.commit_sha[:7]}.md",
-        mime="text/markdown",
-        icon=":material/download:",
-    )
-    for name, criterion, finding in controls:
-        with st.expander(f"{name} · {finding.status}", expanded=finding.status != "PASS"):
-            st.write(criterion)
-            alert = {"PASS": st.success, "FAIL": st.error, "UNKNOWN": st.warning}[finding.status]
-            alert(f"{finding.status} — {finding.explanation}")
-            if finding.citations:
-                for number, citation in enumerate(finding.citations, 1):
-                    st.text(citation.quote)
-                    st.link_button(f"Open {name.lower()} evidence {number}", citation.source_url)
-            elif finding.source_url:
-                if finding.excerpt:
-                    st.text(finding.excerpt)
-                st.link_button(f"Open {name.lower()} evidence", finding.source_url)
-            if finding.remediation:
-                st.write(finding.remediation)
-    if result.coverage is not None:
-        with st.expander("Evidence coverage"):
-            st.caption("Applies to Model Documentation and AI Transparency on this assessment run.")
-            sections = result.coverage.sections()
-            if not sections:
-                st.text("No candidate documents were found.")
-            for label, items in sections:
-                st.markdown(f"**{label}**")
-                st.text("\n".join(items))
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                      key="assessment_overview"):
+        with st.container(key="assessment_totals", gap=None):
+            st.html(f'<div class="th-status-row">{chips}</div>')
+            st.caption(f"Assessed {result.assessed_at.isoformat(timespec='seconds')}")
+        with st.container(horizontal=True, key="assessment_actions", gap="small"):
+            if counts["UNKNOWN"]:
+                st.button(
+                    "Retry at this commit", icon=":material/refresh:",
+                    on_click=lambda: st.session_state.update(retry_assessment=True),
+                )
+            st.download_button(
+                "Download Markdown report",
+                render_markdown(result),
+                file_name=f"{snapshot.repository.owner}-{snapshot.repository.name}-{snapshot.commit_sha[:7]}.md",
+                mime="text/markdown",
+                icon=":material/download:",
+            )
+
+
+def _render_finding(name, criterion, finding):
+    st.header(name, anchor=False)
+    st.caption(criterion)
+    alert = {"PASS": st.success, "FAIL": st.error, "UNKNOWN": st.warning}[finding.status]
+    alert(f"{finding.status} — {finding.explanation}")
+    if finding.citations:
+        for number, citation in enumerate(finding.citations, 1):
+            st.text(citation.quote)
+            st.link_button(f"Open {name.lower()} evidence {number}", citation.source_url)
+    elif finding.source_url:
+        if finding.excerpt:
+            st.text(finding.excerpt)
+        st.link_button(f"Open {name.lower()} evidence", finding.source_url)
+    if finding.remediation:
+        st.markdown("**Remediation**")
+        st.write(finding.remediation)
+
+
+def _render_coverage(coverage):
+    st.caption("Applies to Model Documentation and AI Transparency on this assessment run.")
+    sections = coverage.sections()
+    if not sections:
+        st.text("No candidate documents were found.")
+    for label, items in sections:
+        st.markdown(f"**{label}**")
+        st.text("\n".join(items))
+
+
+def _render_assessment(result):
+    _assessment_overview(result)
+    controls = {name: (criterion, finding) for name, criterion, finding in result.controls}
+    control_list, detail = st.columns([1, 2.45], gap="small")
+    with control_list, st.container(border=True, key="control_list"):
+        st.header("Controls", anchor=False)
+        selected = st.radio(
+            "Assessment controls", tuple(controls), key="assessment_control",
+            label_visibility="collapsed", width="stretch",
+            format_func=lambda name: f"{name} · {controls[name][1].status}",
+        )
+    with detail, st.container(border=True, key="finding_inspector"):
+        if result.coverage is None:
+            _render_finding(selected, *controls[selected])
+        else:
+            finding_tab, coverage_tab = st.tabs(["Finding", "Evidence coverage"])
+            with finding_tab:
+                _render_finding(selected, *controls[selected])
+            with coverage_tab:
+                _render_coverage(result.coverage)
 
 
 def _assessment_page(repository_url):
     retry = st.session_state.pop("retry_assessment", False) and _matches_selection(repository_url)
-    heading, action = st.columns([4, 1], vertical_alignment="center")
-    with heading:
-        st.title("Assessment")
-    with action:
-        submitted = st.button("Run assessment", type="primary", icon=":material/play_arrow:", width="stretch")
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                      key="page_heading"):
+        st.title("Assessment", anchor=False, width="content")
+        submitted = st.button("Run assessment", type="primary", icon=":material/play_arrow:")
     if submitted or retry:
         try:
             repository = parse_repository_url(repository_url)
@@ -109,17 +142,12 @@ def _assessment_page(repository_url):
 
     result = st.session_state.get("assessment_result")
     if result is not None and _matches_selection(repository_url):
-        if any(finding.status == "UNKNOWN" for _, _, finding in result.controls):
-            st.button(
-                "Retry at this commit", icon=":material/refresh:",
-                on_click=lambda: st.session_state.update(retry_assessment=True),
-            )
         _render_assessment(result)
     else:
         with st.container(border=True):
             st.markdown("**No assessment for this repository**" if repository_url else "**Select a repository**")
             st.caption("Run an assessment to see the five controls and their evidence." if repository_url
-                       else "Enter a public GitHub repository in the sidebar to get started.")
+                       else "Enter a public GitHub repository to get started.")
 
 
 def _submit_question(repository_url, question):
@@ -144,27 +172,27 @@ def _chat_context(repository_url):
     visible = _matches_selection(repository_url)
     history = st.session_state.get("chat_history", ()) if visible else ()
     with st.container(border=True, key="chat_context"):
-        st.markdown("**Conversation**")
-        if st.button("New chat", icon=":material/add:", width="stretch", disabled=not history):
-            st.session_state["chat_history"] = ()
-            history = ()
-        if visible:
-            snapshot = st.session_state["review_tools"].snapshot
-            st.write(snapshot.repository.full_name)
-            st.caption("Pinned revision")
-            revision = f"https://github.com/{snapshot.repository.full_name}/tree/{snapshot.commit_sha}"
-            st.text(snapshot.default_branch)
-            st.markdown(f"[`{snapshot.commit_sha[:7]}`]({revision})")
-            if st.session_state.get("assessment_result") is not None:
-                st.caption("Assessment available")
-        else:
-            st.caption("The first question pins the repository revision.")
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                          gap=None, key="chat_outline_header"):
+            st.header("Questions", anchor=False, width="content")
+            if st.button("New chat", icon=":material/add:", disabled=not history):
+                st.session_state["chat_history"] = ()
+                history = ()
+        with st.container(height=480, border=False, key="chat_outline"):
+            if history:
+                links = "".join(
+                    f'<li><a href="#question-{index}">{escape(turn.question)}</a></li>'
+                    for index, turn in enumerate(history)
+                )
+                st.html(f'<nav aria-label="Questions in this chat"><ol>{links}</ol></nav>')
+            else:
+                st.caption("No questions yet.")
     return history
 
 
 def _chat_message(turn, index):
     with st.container(key=f"chat_user_{index}"), st.chat_message("user", avatar=":material/person:"):
-        st.html(f'<p class="th-user-copy">{escape(turn.question)}</p>')
+        st.html(f'<p id="question-{index}" tabindex="-1" class="th-user-copy">{escape(turn.question)}</p>')
     with st.chat_message("assistant", avatar=":material/chat:"):
         st.text(turn.answer)
         if turn.citations:
@@ -175,27 +203,28 @@ def _chat_message(turn, index):
 
 
 def _chat_page(repository_url):
-    st.title("Repository chat")
+    with st.container(key="page_heading"):
+        st.title("Repository chat", anchor=False)
     try:
         parse_repository_url(repository_url)
         ready = True
     except ValueError:
         ready = False
 
-    context, main = st.columns([1, 3.5], gap="medium")
+    context, main = st.columns([1, 2.45], gap="small")
     with context:
         history = _chat_context(repository_url)
     with main, st.container(border=True, key="conversation"):
-        st.markdown("**Evidence assistant**")
+        st.header("Conversation", anchor=False)
         question = None
         with st.container(height=420, border=False, key="chat_transcript"):
             if history:
                 for index, turn in enumerate(history):
                     _chat_message(turn, index)
             else:
-                st.write("Ask about the repository or follow up on an assessment.")
+                st.caption("Ask about repository evidence or follow up on an assessment.")
                 if not ready:
-                    st.caption("Enter a public GitHub repository in the sidebar to start.")
+                    st.write("Enter a public GitHub repository to start.")
                 else:
                     starters = (
                         "What limitations are documented?",
@@ -216,7 +245,8 @@ def _chat_page(repository_url):
 
 
 def _activity_page(repository_url):
-    st.title("Activity")
+    with st.container(key="page_heading"):
+        st.title("Activity", anchor=False)
     events = st.session_state["review_tools"].activity if _matches_selection(repository_url) else ()
     if not events:
         st.info("Tool activity will appear here after you run an assessment or ask a question.")
@@ -242,11 +272,21 @@ with st.sidebar:
     st.divider()
     icons = {"Assessment": "fact_check", "Chat": "chat_bubble", "Activity": "list_alt"}
     page = st.radio("Workspace", tuple(icons), key="workspace_page", label_visibility="collapsed",
-                    format_func=lambda name: f":material/{icons[name]}: {name}")
-    st.divider()
+                    width="stretch", format_func=lambda name: f":material/{icons[name]}: {name}")
+
+with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="bottom",
+                  key="workspace_toolbar"):
     repository_url = st.text_input(
-        "Public GitHub repository URL", placeholder="https://github.com/openai/whisper", key="repository_url"
+        "Public GitHub repository URL", placeholder="https://github.com/openai/whisper",
+        key="repository_url", width=430,
     )
+    revision_details = st.empty()
 
 pages = {"Assessment": _assessment_page, "Chat": _chat_page, "Activity": _activity_page}
 pages[page](repository_url)
+if _matches_selection(repository_url):
+    snapshot = st.session_state["review_tools"].snapshot
+    revision = f"https://github.com/{snapshot.repository.full_name}/tree/{snapshot.commit_sha}"
+    revision_details.caption(
+        f"Pinned commit · {snapshot.default_branch} · [`{snapshot.commit_sha}`]({revision})"
+    )

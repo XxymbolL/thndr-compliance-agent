@@ -69,7 +69,7 @@ def test_an_unreadable_readme_produces_unknown():
     assert finding.source_url is None
 
 
-def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
+def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     @contextmanager
     def fake_github_client():
         with github_fixture() as transport:
@@ -87,14 +87,20 @@ def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
 
     assert not app.exception
     assert any("PASS" in alert.value for alert in app.success)
-    assert COMMIT in app.caption[0].value
-    source, license_source = app.get("link_button")
+    assert any(COMMIT in caption.value for caption in app.caption)
+    [source] = app.get("link_button")
     assert source.proto.url == f"{REPO}/blob/{COMMIT}/README.md#L1"
-    assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
-    assert [panel.label for panel in app.get("expander")] == [
+    assert app.radio(key="assessment_control").options == [
         "Documentation · PASS", "Licensing · PASS", "Model Documentation · UNKNOWN",
-        "AI Transparency · UNKNOWN", "Security · FAIL", "Evidence coverage",
+        "AI Transparency · UNKNOWN", "Security · FAIL",
     ]
+
+    app.radio(key="assessment_control").set_value("Licensing").run()
+
+    assert not app.exception
+    [license_source] = app.get("link_button")
+    assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
+    assert [tab.label for tab in app.tabs] == ["Finding", "Evidence coverage"]
     assert app.get("download_button")[0].proto.label == "Download Markdown report"
 
 

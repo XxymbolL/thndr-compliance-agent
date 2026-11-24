@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thndr-compliance-agent"
+version = "0.1.0"
+description = "Evidence-backed compliance assessments for public GitHub repositories"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27,<1",
+    "openai>=1.70,<3",
+    "streamlit>=1.49,<2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+include = ["thndr_compliance*"]

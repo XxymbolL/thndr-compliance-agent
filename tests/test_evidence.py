@@ -16,7 +16,7 @@ SNAPSHOT = RepositorySnapshot(Repository("example", "research"), "main", SHA)
 ENDPOINT = "/repos/example/research"
 
 
-def repo_transport(*, truncated=False, file_status=200, objective=False):
+def repo_transport(*, truncated=False, file_status=200, objective=False, extra_documents=None):
     contents = {
         "README.md": (
             "[Supplement](reports/eval.md) "
@@ -32,6 +32,7 @@ def repo_transport(*, truncated=False, file_status=200, objective=False):
         "unrelated.md": "Out of scope.",
         "src/main.py": "print(1)",
     }
+    contents.update(extra_documents or {})
 
     def respond(request):
         assert request.url.host == "api.github.com"

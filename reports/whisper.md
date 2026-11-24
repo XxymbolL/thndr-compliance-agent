@@ -3,7 +3,7 @@
 - **Repository** [openai/whisper](https://github.com/openai/whisper)
 - **Default branch** main
 - **Assessed commit** [`86098128c0b4f24f0e2aa2994de830614b474227`](https://github.com/openai/whisper/tree/86098128c0b4f24f0e2aa2994de830614b474227)
-- **Assessed at** 2026-11-24T14:07:30+00:00
+- **Assessed at** 2026-11-24T14:24:34+00:00
 
 ## Documentation
 
@@ -33,11 +33,11 @@ A dedicated model card or a clearly identifiable README model card section descr
 
 **Status** `PASS`
 
-An identifiable in-repo model card \(model-card.md\) provides substantive model information, including model details and sizes, release dates, model type, training data, evaluated use, and limitations.
+An identifiable in-repo model card \(model-card.md\) provides substantive model details: model family and sizes, release dates, model type, training data, performance, and limitations.
 
-[Open evidence 1](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L31)
+[Open evidence 1](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L3)
 
-> Sequence-to-sequence ASR \(automatic speech recognition\) and speech translation model
+> This is the official codebase for running the automatic speech recognition \(ASR\) models \(Whisper models\) trained and released by OpenAI.
 
 ## AI Transparency
 
@@ -45,7 +45,7 @@ Repository documentation states a specific intended use and at least one concret
 
 **Status** `PASS`
 
-The model card states a specific intended use \(AI researchers studying robustness, generalization, capabilities, biases, and constraints\) and a concrete limitation \(hallucinated text not actually spoken in the audio\).
+The model card states a specific intended use \(AI researchers studying robustness, generalization, capabilities, biases, and constraints\) and a concrete limitation \(hallucinated text not present in the audio\).
 
 [Open evidence 1](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L42)
 
@@ -53,7 +53,7 @@ The model card states a specific intended use \(AI researchers studying robustne
 
 [Open evidence 2](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L60)
 
-> the predictions may include texts that are not actually spoken in the audio input \(i.e. hallucination\).
+> the predictions may include texts that are not actually spoken in the audio input \(i.e. hallucination\)
 
 ## Security
 

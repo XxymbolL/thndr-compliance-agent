@@ -1,0 +1,76 @@
+# Thndr Compliance Agent
+
+Assess a public GitHub repository against five AI governance controls and ask questions about the evidence. The app uses GitHub REST to read files at a pinned commit and an LLM to select evidence tools and evaluate model documentation. Each finding includes a status, a reason, and a source or coverage note where applicable.
+
+## Run locally
+
+Use Python 3.11 or later. From the repository root:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+test -f .env || cp .env.example .env
+```
+
+Set `BASE_URL`, `API_KEY`, and `MODEL` in the local `.env`. Choose the base URL for your configured protocol.
+
+| `LLM_PROVIDER` | API | Base URL |
+| --- | --- | --- |
+| `openai` (default) | OpenAI-compatible Chat Completions | API prefix, typically ending in `/v1` |
+| `anthropic` | Anthropic Messages | Service root. The SDK adds `/v1/messages`. |
+
+The reference gateway is OmniRoute. The selected model must support tool calls and accept tool results in a later turn. To confirm compatibility, run `python -m scripts.check_llm`. Set `GITHUB_TOKEN` if you need authenticated GitHub read limits. The local `.env` is ignored by Git.
+
+```sh
+python -m streamlit run app.py
+```
+
+## Assess a repository
+
+Enter a public repository URL such as `https://github.com/openai/whisper` and select **Run assessment**. The assessment tab shows the default branch, commit, time, findings, sources, and a Markdown download.
+
+Use **Ask** before or after an assessment. For example, ask “What limitations are documented?” or “Why did the licensing control pass?” Follow-ups use the active repository and commit, along with verified findings and recent messages from that session. **Activity** shows model tool calls and any fallback retrieval.
+
+## Whisper demo
+
+- [Generated Whisper report](reports/whisper.md)
+- [Assessment screenshot](demo/whisper-assessment.png)
+- [Follow-up screenshot](demo/whisper-follow-up.png)
+
+## Controls
+
+| Control | Requirement |
+| --- | --- |
+| Documentation | A README contains non-whitespace text. |
+| Licensing | GitHub identifies the repository license as MIT or Apache 2.0. |
+| Model Documentation | The repository includes an identifiable model card with substantive model information. |
+| AI Transparency | In-repo documentation describes intended use and at least one concrete limitation. |
+| Security | The repository includes a security reporting policy at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md`. |
+
+A control is **PASS** when evidence satisfies the requirement. It is **FAIL** when the completed applicable checks establish a gap. It is **UNKNOWN** when missing access, incomplete coverage, or an unverified judgment prevents a decision. Objective controls can still run during an LLM outage.
+
+### Model Documentation
+
+A dedicated in-repo model card or a clearly identifiable model card section in the README qualifies when it gives a substantive description of the model. An empty heading or a link to an external card alone is insufficient. The AI Transparency control evaluates intended use and limitations separately, including when those are documented across multiple in-repo files.
+
+## Tests and design
+
+```sh
+python -m pytest
+```
+
+Tests cover GitHub errors, pinned document retrieval, both model protocols, the tool loop, search, citation validation, chat isolation, and Markdown rendering. The suite uses mock HTTP responses. The gateway check above is a separate live test.
+
+See the [architecture](docs/architecture.md) for the C4 diagrams, tool flow, evidence coverage, and design decisions.
+
+## Retrieval evaluation
+
+The application uses BM25. On the six labeled queries in the evaluation fixture, BM25 and hybrid search each found 8 of 8 expected sources in the top five and passed source citation checks. The fixture covers exact terms, paraphrases, and questions with evidence in two files. Results describe this fixture.
+
+To reproduce the optional comparison, install the evaluation extra and run the script. It downloads a local embedding model on first use.
+
+```sh
+python -m pip install -e '.[eval]'
+python -m scripts.evaluate_retrieval
+```

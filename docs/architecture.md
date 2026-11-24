@@ -1,0 +1,107 @@
+# Thndr Compliance Agent architecture
+
+This document describes the V1 design. The assessment evaluates five repository controls, and the chat answers questions from the same repository evidence. The reference assessment uses `openai/whisper`.
+
+## C4 system context
+
+```mermaid
+flowchart LR
+    Reviewer["Reviewer"]
+    Agent["Thndr Compliance Agent<br/>Software system"]
+    GitHub["GitHub<br/>Repository metadata and documents"]
+    Model["Configured LLM endpoint<br/>Chat Completions or Anthropic Messages"]
+
+    Reviewer -->|"Submits a public repo URL and asks questions"| Agent
+    Agent -->|"Shows findings, citations, and tool activity"| Reviewer
+    Agent -->|"Reads public repository evidence"| GitHub
+    Agent -->|"Sends the rubric, tool definitions, and evidence"| Model
+```
+
+## C4 container
+
+```mermaid
+flowchart LR
+    Browser["Reviewer browser"]
+    GitHub["GitHub REST API<br/>External software system"]
+    Model["LLM API<br/>External software system"]
+
+    subgraph Thndr["Thndr Compliance Agent"]
+        App["Streamlit application<br/>Python web application<br/>Hosts workflow, tools, rubric, and report rendering"]
+    end
+
+    Browser -->|"Submits requests over HTTP"| App
+    App -->|"Shows results and exports Markdown"| Browser
+    App -->|"Reads repository snapshots over HTTPS"| GitHub
+    App -->|"Sends model requests through the configured adapter"| Model
+```
+
+The UI and backend run in the same local application. The workflow owns the session context, which holds the active repository and commit, evidence, search index, chat history, report, and activity. Changing repository or commit starts a fresh context. The reviewer can retain an assessment by downloading its Markdown report.
+
+## Run assessment
+
+```mermaid
+sequenceDiagram
+    actor R as Reviewer
+    participant UI as Streamlit
+    participant W as Assessment workflow
+    participant T as Evidence tools
+    participant G as GitHub REST API
+    participant M as LLM adapter
+    participant P as Rubric
+
+    R->>UI: Run assessment with repository URL
+    UI->>W: Start assessment
+    W->>G: Resolve public repo and default branch commit
+    G-->>W: Repository and commit SHA
+    W->>M: Send rubric and require facts tool
+    alt Model available
+        M-->>W: Request repository facts with call ID
+        W->>T: Dispatch validated facts request
+        T->>G: Read README, license, and security evidence
+        T-->>W: Evidence and retrieval outcomes
+        W->>M: Return results with matching call ID
+        loop Bounded tool calls
+            M-->>W: Request discovery, search, or document read
+            W->>T: Validate request against active snapshot
+            T->>G: Read in-scope files when needed
+            G-->>T: Document or retrieval error
+            T-->>W: Evidence IDs, coverage, and outcome
+            W->>M: Return tool result and record activity
+        end
+        M-->>W: Document judgments and cited explanations
+    else Model API unavailable
+        W->>T: Get objective facts if needed
+        T->>G: Read objective evidence at the assessed commit
+        T-->>W: Evidence and fallback activity
+    end
+    W->>P: Finalize five controls from facts, coverage, and judgments
+    Note over P: Use UNKNOWN when missing evidence or a model error prevents a decision
+    P-->>W: Validated control results and citations
+    W-->>UI: Structured report and recorded tool activity
+    UI-->>R: Five results and Markdown export
+```
+
+If the application cannot resolve the repository and commit, it stops with a repository access error. A document retrieval error after that point affects only the controls that depend on the missing evidence. The fallback also applies if the model fails after some tool calls. It reuses any facts already retrieved.
+
+A follow-up uses the stored report, recent conversation, and available evidence for the active commit. If more evidence is needed, the model can call the same read-only tools. A question sent before an assessment initializes the same type of snapshot on its first turn.
+
+## Module responsibilities
+
+| Boundary | Responsibility |
+| --- | --- |
+| Streamlit UI | Accept repository URLs and questions. Display findings, citations, and tool activity. Offer the Markdown download. |
+| Assessment and chat workflow | Resolve the snapshot, own session context, coordinate model calls, track coverage, and produce a report or answer. |
+| Evidence tools and GitHub client | Validate tool arguments, bind calls to the selected repository and commit, and retrieve or rank in-scope evidence. Return retrieval outcomes and evidence IDs. |
+| LLM adapter | Translate shared messages, tool calls, and tool results into Chat Completions or Anthropic Messages. |
+| Rubric | Apply objective checks, validate document judgments and citations, and decide each control status from evidence and coverage. |
+| Report rendering | Use the same structured report data for Streamlit and Markdown. Format citations as links to files and lines at the assessed commit. |
+
+## Technical decisions
+
+- **One application with testable modules.** The local demo has one application process. Plain Python interfaces let tests exercise GitHub retrieval, tool execution, and rubric decisions with mocked HTTP responses.
+- **Model-selected evidence, validated findings.** The model chooses which documents to examine and evaluates model documentation and transparency. Python applies the objective rubric, confirms evidence IDs and exact quotes against retrieved text, and derives source URLs from the active snapshot. Repository text is untrusted evidence.
+- **Ranked retrieval with coverage tracked separately.** Start with BM25 over source-addressable text chunks. Evaluate hybrid search on the same labeled questions and adopt it if it improves retrieval without weakening citation accuracy. A high-ranking excerpt can support a finding. An absence-based `FAIL` requires complete coverage of the applicable evidence scope.
+- **Repository-scoped memory.** Keep conversation and evidence in session memory under the selected repository and commit. This supports follow-up questions and prevents evidence from different revisions being mixed. Report export provides a durable snapshot.
+- **Provider-neutral tool calling.** The workflow uses one model interface. OmniRoute is the reference gateway, with Chat Completions as the default configuration. Native Anthropic Messages is also supported.
+
+See [GitHub REST repository contents](https://docs.github.com/en/rest/repos/contents) for pinned document retrieval and [GitHub source permalinks](https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files) for citation links.

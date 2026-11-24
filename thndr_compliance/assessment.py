@@ -30,12 +30,19 @@ Evidence = TypeVar("Evidence")
 
 
 @dataclass(frozen=True)
+class Citation:
+    source_url: str
+    quote: str
+
+
+@dataclass(frozen=True)
 class Finding:
     status: Literal["PASS", "FAIL", "UNKNOWN"]
     explanation: str
     source_url: str | None = None
     excerpt: str | None = None
     remediation: str | None = None
+    citations: tuple[Citation, ...] = ()
 
 
 def check_readme(

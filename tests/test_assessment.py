@@ -75,7 +75,12 @@ def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
         with github_fixture() as transport:
             yield GitHubClient(transport)
 
+    @contextmanager
+    def offline_model():
+        yield None
+
     monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github_client)
+    monkeypatch.setattr("thndr_compliance.llm.model_client_from_env", offline_model)
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
     app.text_input[0].set_value(REPO)
     app.button[0].click().run()
@@ -86,7 +91,9 @@ def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
     source, license_source = app.get("link_button")
     assert source.proto.url == f"{REPO}/blob/{COMMIT}/README.md#L1"
     assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
-    assert [heading.value for heading in app.subheader] == ["Documentation", "Licensing", "Security"]
+    assert [heading.value for heading in app.subheader] == [
+        "Documentation", "Licensing", "Model Documentation", "AI Transparency", "Security",
+    ]
 
 
 @pytest.mark.parametrize(

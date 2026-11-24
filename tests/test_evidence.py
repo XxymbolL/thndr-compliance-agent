@@ -12,7 +12,7 @@ SNAPSHOT = RepositorySnapshot(Repository("example", "research"), "main", SHA)
 ENDPOINT = "/repos/example/research"
 
 
-def repo_transport(*, truncated=False, file_status=200):
+def repo_transport(*, truncated=False, file_status=200, objective=False):
     contents = {
         "README.md": (
             "[Supplement](reports/eval.md) "
@@ -42,6 +42,10 @@ def repo_transport(*, truncated=False, file_status=200):
                 "truncated": truncated,
             })
         assert request.url.params["ref"] == SHA
+        if objective and path == "/license":
+            return httpx.Response(200, json={"type": "file", "path": "LICENSE", "license": {"spdx_id": "MIT"}})
+        if objective and path.endswith("/SECURITY.md"):
+            return httpx.Response(404)
         file_path = "README.md" if path == "/readme" else path.removeprefix("/contents/")
         assert file_path in contents
         status = 200 if file_path == "README.md" else file_status

@@ -53,7 +53,7 @@ class EvidenceCatalog:
             self._load_inventory()
 
         def priority(path: str) -> tuple[int, str]:
-            return (0 if path == self._readme else 1 if _is_model_card(path) else 2, path)
+            return (0 if path == self._readme else 1 if is_model_card_path(path) else 2, path)
 
         candidates = tuple(sorted(self._candidates, key=priority))
         return Coverage(
@@ -83,7 +83,7 @@ class EvidenceCatalog:
             raise
         self._documents[path] = document
         self._index = None
-        if _is_model_card(path):
+        if is_model_card_path(path):
             self._add_linked_documents(document)
         return document
 
@@ -116,7 +116,7 @@ class EvidenceCatalog:
             self._issues.append(str(error))
         self._candidates.update(
             path for path in self._inventory.paths
-            if _is_model_card(path) or (path.casefold().startswith("docs/") and _is_text(path))
+            if is_model_card_path(path) or (path.casefold().startswith("docs/") and _is_text(path))
         )
         try:
             readme = self._github.get_readme(self.snapshot)
@@ -133,7 +133,7 @@ class EvidenceCatalog:
         assert self._inventory is not None
         for match in MARKDOWN_LINK.finditer(document.text):
             path = _linked_path(match.group(1) or match.group(2), document.path, self.snapshot)
-            if path and (_is_text(path) or _is_model_card(path)):
+            if path and (_is_text(path) or is_model_card_path(path)):
                 if path in self._inventory.paths or not self._inventory.complete:
                     self._candidates.add(path)
 
@@ -142,7 +142,7 @@ def _is_text(path: str) -> bool:
     return PurePosixPath(path).suffix.casefold() in TEXT_EXTENSIONS
 
 
-def _is_model_card(path: str) -> bool:
+def is_model_card_path(path: str) -> bool:
     file = PurePosixPath(path)
     named_card = (_is_text(path) or not file.suffix) and MODEL_CARD.fullmatch(file.stem)
     return bool(named_card or (_is_text(path) and any(MODEL_CARD.fullmatch(part) for part in file.parts[:-1])))

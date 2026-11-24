@@ -34,7 +34,7 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class PromptMessage:
-    role: Literal["system", "user"]
+    role: Literal["system", "user", "assistant"]
     content: str
 
 
@@ -211,7 +211,7 @@ class AnthropicMessages:
                 if message.role == "system":
                     system.append(message.content)
                 else:
-                    history.append({"role": "user", "content": message.content})
+                    history.append({"role": message.role, "content": message.content})
             elif isinstance(message, ToolResult):
                 if index == 0 or not isinstance(messages[index - 1], ToolResult):
                     history.append({"role": "user", "content": []})

@@ -91,10 +91,39 @@ class EvidenceTools:
         self.catalog = EvidenceCatalog(github, snapshot)
         self.activity: list[ActivityEvent] = []
         self._seen: dict[str, _Source] = {}
+        self._finding_sources: dict[str, Citation] = {}
         self._reviewed: set[str] = set()
         self._budget = EVIDENCE_BUDGET
         self._inspected_catalog = False
         self._facts: tuple[tuple[str, str, Finding], ...] | None = None
+
+    def bind(self, github: GitHubClient) -> None:
+        self.github = github
+        self.catalog.bind(github)
+
+    def begin_turn(self) -> None:
+        self._reviewed.clear()
+        self._inspected_catalog = False
+        self._budget = EVIDENCE_BUDGET
+
+    def share_findings(self, findings: tuple[tuple[str, str, Finding], ...], *, prefix: str) -> list[dict]:
+        output = []
+        self._finding_sources = {
+            key: value for key, value in self._finding_sources.items() if not key.startswith(f"{prefix}:")
+        }
+        revision = f"https://github.com/{self.snapshot.repository.full_name}/tree/{self.snapshot.commit_sha}"
+        for index, (title, _, finding) in enumerate(findings):
+            citations = finding.citations or (Citation(
+                finding.source_url or revision, finding.excerpt or finding.explanation,
+            ),)
+            entries = []
+            for number, citation in enumerate(citations):
+                key = f"{prefix}:{index}:{number}"
+                self._finding_sources[key] = citation
+                entries.append({"evidence_id": key, "quote": citation.quote})
+            output.append({"control": title, "status": finding.status,
+                           "explanation": finding.explanation, "evidence": entries})
+        return output
 
     def get_facts(self, *, origin: str) -> tuple[tuple[str, str, Finding], ...]:
         if self._facts is None:
@@ -116,11 +145,7 @@ class EvidenceTools:
                 values = self.get_facts(origin="model")
                 if len(self.activity) == event_count:
                     self.activity.append(ActivityEvent(FACTS, "README, license, security policy", "cached"))
-                facts = [
-                    {"control": title, "status": finding.status, "explanation": finding.explanation,
-                     "source": finding.source_url, "quote": finding.excerpt}
-                    for title, _, finding in values
-                ]
+                facts = self.share_findings(values, prefix="fact")
                 return ToolResult(call.id, json.dumps({"facts": facts}))
             if name == "list_candidate_documents" and not args:
                 self._inspected_catalog = True
@@ -169,7 +194,14 @@ class EvidenceTools:
         if not isinstance(value, dict):
             return None
         key, quote = value.get("evidence_id"), value.get("quote")
-        if not isinstance(key, str) or not isinstance(quote, str) or not quote.strip() or len(quote) > 800:
+        if not isinstance(key, str):
+            return None
+        saved = self._finding_sources.get(key)
+        if saved is not None and value.get("kind") not in ("model_card", "intended_use", "limitation"):
+            if quote is None:
+                return saved
+            return Citation(saved.source_url, quote) if isinstance(quote, str) and quote.strip() and quote in saved.quote else None
+        if not isinstance(quote, str) or not quote.strip() or len(quote) > 800:
             return None
         source = self._seen.get(key)
         if source is None or (offset := source.text.find(quote)) < 0:
@@ -192,11 +224,12 @@ class EvidenceTools:
         return coverage.complete and set(coverage.candidates) <= self._reviewed
 
 
-def _run_model(
-    model: ModelClient, messages: list[Message], tools: EvidenceTools, *, first_tool: str | None = None
+def run_tool_loop(
+    model: ModelClient, messages: list[Message], tools: EvidenceTools, *, first_tool: str | None = None,
+    max_rounds: int = MAX_ROUNDS,
 ) -> str:
     total = 0
-    for turn in range(MAX_ROUNDS + 1):
+    for turn in range(max_rounds + 1):
         reply = model.complete(messages, tools=TOOLS, required_tool=first_tool if turn == 0 else None)
         if turn == 0 and first_tool is not None:
             valid = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == first_tool
@@ -211,14 +244,14 @@ def _run_model(
             messages.append(reply)
             return reply.content
         total += len(reply.tool_calls)
-        if turn == MAX_ROUNDS or total > MAX_TOOL_CALLS:
+        if turn == max_rounds or total > MAX_TOOL_CALLS:
             break
         messages.append(reply)
         messages.extend(tools.dispatch(call) for call in reply.tool_calls)
-    raise GatewayError("The assessment reached the tool-call limit before the model returned its findings.")
+    raise GatewayError("The model reached the tool-call limit before returning an answer.")
 
 
-def _parse_answer(text: str) -> dict:
+def parse_model_json(text: str) -> dict:
     text = text.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text.partition("\n")[2][:-3].strip()
@@ -256,9 +289,15 @@ def _document_finding(
 
 
 def run_assessment(
-    github: GitHubClient, snapshot: RepositorySnapshot, model: ModelClient | None
+    github: GitHubClient, snapshot: RepositorySnapshot, model: ModelClient | None,
+    *, tools: EvidenceTools | None = None,
 ) -> AssessmentResult:
-    tools = EvidenceTools(github, snapshot)
+    tools = tools or EvidenceTools(github, snapshot)
+    if tools.snapshot != snapshot:
+        raise ValueError("Evidence tools must use the assessment snapshot.")
+    tools.bind(github)
+    tools.begin_turn()
+    activity_start = len(tools.activity)
     error = "The model API is unavailable."
     response = {}
     if model is not None:
@@ -267,7 +306,7 @@ def run_assessment(
                 PromptMessage("system", ASSESSMENT_PROMPT),
                 PromptMessage("user", f"Assess {snapshot.repository.full_name} at {snapshot.commit_sha}."),
             ]
-            response = _parse_answer(_run_model(model, messages, tools, first_tool=FACTS))
+            response = parse_model_json(run_tool_loop(model, messages, tools, first_tool=FACTS))
             _repair_citations(model, messages, response, tools)
             error = ""
         except GatewayError as failure:
@@ -280,7 +319,7 @@ def run_assessment(
         for key, name, criterion, required, remediation in CONTROL_DEFINITIONS
     )
     return AssessmentResult(snapshot, (documentation, licensing, *document_controls, security),
-                            tuple(tools.activity))
+                            tuple(tools.activity[activity_start:]))
 
 
 def _repair_citations(
@@ -304,5 +343,5 @@ def _repair_citations(
     except GatewayError:
         return
     if not reply.tool_calls:
-        corrected = _parse_answer(reply.content)
+        corrected = parse_model_json(reply.content)
         response.update({key: corrected[key] for key in invalid if key in corrected})

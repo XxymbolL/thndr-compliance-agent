@@ -120,3 +120,108 @@ def test_rejected_tool_and_complete_review_are_recorded():
     assert findings["AI Transparency"].status == "FAIL"
     assert any(event.outcome == "rejected" for event in result.activity)
     assert sum(event.outcome == "ok" for event in result.activity) == 7
+
+
+def test_question_first_chat_uses_tools_and_verifies_sources():
+    from thndr_compliance.chat import ask
+    from thndr_compliance.agent import EvidenceTools
+
+    model = ScriptedModel([
+        call("read_document", {"path": "reports/eval.md"}),
+        ModelReply(json.dumps({
+            "status": "answer", "answer": "The evaluation document discusses limitations.",
+            "citations": [{"evidence_id": "file:reports/eval.md", "quote": "Limitations are documented here."}],
+        })),
+    ])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Where are limitations documented?")
+
+    assert answer.status == "answer"
+    assert answer.citations[0].source_url.endswith("/reports/eval.md#L1")
+    assert tools.activity[0].tool == "read_document"
+
+
+def test_follow_up_can_reuse_a_verified_assessment_finding():
+    from thndr_compliance.agent import AssessmentResult, EvidenceTools
+    from thndr_compliance.assessment import Citation, Finding
+    from thndr_compliance.chat import ChatTurn, ask
+
+    source = SNAPSHOT.file_url("reports/eval.md", line=1)
+    report = AssessmentResult(SNAPSHOT, (("AI Transparency", "Use and limitation", Finding(
+        "PASS", "The limitation is described.", citations=(Citation(source, "Accuracy can fall."),)
+    )),), ())
+    model = ScriptedModel([ModelReply(json.dumps({
+        "status": "answer", "answer": "Accuracy can fall.",
+        "citations": [{"evidence_id": "finding:0:0"}],
+    }))])
+
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        earlier = ChatTurn("What about transparency?", "It passed.")
+        answer = ask(model, tools, "Which limitation?", report=report, history=(earlier,))
+
+    assert answer.citations == (Citation(source, "Accuracy can fall."),)
+    assert any(message.content == "What about transparency?" for message in model.requests[0][0])
+    assert tools.activity == []
+
+
+def test_chat_withholds_unverified_answers_and_limits_external_compliance_verdicts():
+    from thndr_compliance.agent import EvidenceTools
+    from thndr_compliance.chat import ask
+
+    model = ScriptedModel([
+        ModelReply('{"status":"answer","answer":"Invented result.","citations":[]}'),
+        ModelReply('{"status":"out_of_scope","answer":"Unsupported compliance claim."}'),
+    ])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        assert ask(model, tools, "What was never documented?").status == "unverified"
+        answer = ask(model, tools, "Does this meet all GDPR requirements?")
+
+    assert answer.status == "out_of_scope"
+    assert "five repository controls" in answer.text
+
+
+def test_streamlit_switching_repositories_clears_previous_chat(monkeypatch):
+    from contextlib import contextmanager
+    from pathlib import Path
+
+    import httpx
+    from streamlit.testing.v1 import AppTest
+
+    def respond(request):
+        segments = request.url.path.split("/")
+        slug = "/".join(segments[2:4])
+        sha = ("a" if slug.endswith("/research") else "b") * 40
+        if len(segments) == 4:
+            return httpx.Response(200, json={"full_name": slug, "default_branch": "main", "private": False})
+        assert segments[4:] == ["commits", "main"]
+        return httpx.Response(200, json={"sha": sha})
+
+    @contextmanager
+    def fake_github():
+        with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+            yield GitHubClient(transport)
+
+    model = ScriptedModel([ModelReply('{"status":"out_of_scope"}')] * 2)
+
+    @contextmanager
+    def fake_model():
+        yield model
+
+    monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github)
+    monkeypatch.setattr("thndr_compliance.llm.model_client_from_env", fake_model)
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+    app.text_input[0].set_value("https://github.com/example/research").run()
+    app.chat_input[0].set_value("Certify the first repository.").run()
+    assert app.session_state["chat_history"][0].question == "Certify the first repository."
+    app.text_input[0].set_value("https://github.com/example/other").run()
+    assert not app.get("chat_message")
+    app.chat_input[0].set_value("Certify the second repository.").run()
+
+    assert not app.exception
+    history = app.session_state["chat_history"]
+    assert [entry.question for entry in history] == ["Certify the second repository."]
+    assert app.session_state["review_tools"].snapshot.commit_sha == "b" * 40
+    assert all(message.content != "Certify the first repository." for message in model.requests[1][0])

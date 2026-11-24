@@ -48,6 +48,9 @@ class EvidenceCatalog:
         self._issues: list[str] = []
         self._index: BM25Index | None = None
 
+    def bind(self, github: GitHubClient) -> None:
+        self._github = github
+
     def discover(self) -> Coverage:
         if self._inventory is None:
             self._load_inventory()

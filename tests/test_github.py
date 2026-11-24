@@ -1,0 +1,121 @@
+import base64
+
+import httpx
+import pytest
+
+from thndr_compliance.github import (
+    GitHubClient,
+    GitHubError,
+    RepositorySnapshot,
+    parse_repository_url,
+)
+
+COMMIT = "a" * 40
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/OpenAI/Whisper",
+        " https://github.com/OpenAI/Whisper.git/ ",
+        "https://GITHUB.COM/OpenAI/Whisper/",
+    ],
+)
+def test_accepts_repository_urls(url):
+    assert parse_repository_url(url).full_name == "OpenAI/Whisper"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://github.com/openai/whisper",
+        "https://github.com.example/openai/whisper",
+        "https://user@github.com/openai/whisper",
+        "https://github.com:443/openai/whisper",
+        "https://github.com/openai/whisper/tree/main",
+        "https://github.com/openai/whisper?ref=main",
+        "https://github.com/openai/%2e%2e",
+        "https://github.com/openai/..",
+    ],
+)
+def test_rejects_invalid_repository_urls(url):
+    with pytest.raises(ValueError, match="GitHub repository URL"):
+        parse_repository_url(url)
+
+
+def test_resolves_default_branch_and_pins_readme_to_commit():
+    endpoint = "/repos/openai/whisper"
+    readme = "  \n# Whisper\n"
+    calls = []
+
+    def respond(request):
+        calls.append(request.url)
+        assert request.url.host == "api.github.com"
+        if request.url.path == endpoint:
+            return httpx.Response(
+                200,
+                json={"full_name": "openai/whisper", "default_branch": "release/v1", "private": False},
+            )
+        if request.url.path == f"{endpoint}/commits/release/v1":
+            assert request.url.raw_path.endswith(b"release%2Fv1")
+            return httpx.Response(200, json={"sha": COMMIT})
+        if request.url.path == f"{endpoint}/readme":
+            assert request.url.params["ref"] == COMMIT
+            return httpx.Response(
+                200,
+                json={
+                    "type": "file",
+                    "path": "docs/Project README.md",
+                    "encoding": "base64",
+                    "content": base64.b64encode(readme.encode()).decode(),
+                    "html_url": "https://example.invalid/ignored",
+                },
+            )
+        raise AssertionError(request.url)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client = GitHubClient(transport)
+        snapshot = client.resolve(parse_repository_url("https://github.com/openai/whisper"))
+        evidence = client.get_readme(snapshot)
+
+    assert snapshot.default_branch == "release/v1"
+    assert snapshot.commit_sha == COMMIT
+    assert evidence.path == "docs/Project README.md"
+    assert evidence.text == readme
+    assert snapshot.file_url(evidence.path, line=2) == (
+        f"https://github.com/openai/whisper/blob/{COMMIT}/docs/Project%20README.md#L2"
+    )
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("commit_status", [200, 404])
+def test_readme_not_found_is_confirmed_against_the_pinned_commit(commit_status):
+    def respond(request):
+        if request.url.path.endswith("/readme"):
+            return httpx.Response(404)
+        assert request.url.path.endswith(f"/commits/{COMMIT}")
+        return httpx.Response(commit_status, json={"sha": COMMIT})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        github = GitHubClient(transport)
+        snapshot = RepositorySnapshot(
+            parse_repository_url("https://github.com/openai/whisper"), "main", COMMIT
+        )
+        if commit_status == 200:
+            assert github.get_readme(snapshot) is None
+        else:
+            with pytest.raises(GitHubError, match="could not be confirmed"):
+                github.get_readme(snapshot)
+
+
+def test_private_repository_cannot_be_assessed_even_with_access():
+    def respond(_request):
+        return httpx.Response(
+            200, json={"full_name": "openai/whisper", "default_branch": "main", "private": True}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        with pytest.raises(GitHubError, match="Only public"):
+            GitHubClient(transport).resolve(
+                parse_repository_url("https://github.com/openai/whisper")
+            )

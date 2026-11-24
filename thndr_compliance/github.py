@@ -1,0 +1,192 @@
+"""Read public repository evidence at a pinned GitHub revision."""
+
+import base64
+import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+from dotenv import dotenv_values
+
+API_ROOT = "https://api.github.com"
+REPOSITORY_PATH = re.compile(r"/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,104})/?")
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+MAX_DOCUMENT_BYTES = 64 * 1024
+
+
+class GitHubError(RuntimeError):
+    """A GitHub retrieval failure that can be displayed to the reviewer."""
+
+
+@dataclass(frozen=True)
+class Repository:
+    owner: str
+    name: str
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+
+@dataclass(frozen=True)
+class RepositorySnapshot:
+    repository: Repository
+    default_branch: str
+    commit_sha: str
+
+    def file_url(self, path: str, *, line: int | None = None) -> str:
+        source = f"https://github.com/{self.repository.full_name}/blob/{self.commit_sha}/{quote(path)}"
+        return f"{source}#L{line}" if line is not None else source
+
+
+@dataclass(frozen=True)
+class ReadmeEvidence:
+    path: str
+    text: str
+
+
+def parse_repository_url(url: str) -> Repository:
+    invalid = "Enter a GitHub repository URL like https://github.com/owner/repo."
+    url = url.strip()
+    if any(ord(character) < 32 for character in url) or "?" in url or "#" in url:
+        raise ValueError(invalid)
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise ValueError(invalid) from None
+    match = REPOSITORY_PATH.fullmatch(parts.path)
+    if parts.scheme != "https" or parts.netloc.lower() != "github.com" or not match:
+        raise ValueError(invalid)
+    owner, name = match.groups()
+    name = name.removesuffix(".git")
+    if name in {"", ".", ".."} or len(name) > 100:
+        raise ValueError(invalid)
+    return Repository(owner, name)
+
+
+@contextmanager
+def open_github_client() -> Iterator["GitHubClient"]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2026-03-10",
+    }
+    try:
+        token = os.environ.get("GITHUB_TOKEN")
+        if token is None:
+            token = dotenv_values(".env", interpolate=False).get("GITHUB_TOKEN")
+    except (OSError, UnicodeError):
+        raise GitHubError("Could not read the local GitHub configuration.") from None
+    if token and token.strip():
+        headers["Authorization"] = f"Bearer {token.strip()}"
+
+    with httpx.Client(headers=headers, timeout=10.0) as transport:
+        yield GitHubClient(transport)
+
+
+class GitHubClient:
+    def __init__(self, transport: httpx.Client):
+        self._transport = transport
+
+    def resolve(self, repository: Repository) -> RepositorySnapshot:
+        endpoint = f"/repos/{repository.full_name}"
+        metadata = _payload(self._get(endpoint))
+        if metadata.get("private") is True or metadata.get("visibility") in ("private", "internal"):
+            raise GitHubError("Only public GitHub repositories can be assessed.")
+
+        name = metadata.get("full_name")
+        branch = metadata.get("default_branch")
+        if (
+            metadata.get("private") is not False
+            or not isinstance(name, str)
+            or name.casefold() != repository.full_name.casefold()
+            or not isinstance(branch, str)
+            or not branch.strip()
+        ):
+            raise GitHubError("GitHub returned incomplete public repository metadata.")
+
+        owner, repo = name.split("/", 1)
+        canonical = Repository(owner, repo)
+        revision = _payload(self._get(f"{endpoint}/commits/{quote(branch, safe='')}")).get("sha")
+        if not isinstance(revision, str) or not COMMIT_SHA.fullmatch(revision):
+            raise GitHubError("GitHub did not return a valid commit for the default branch.")
+        return RepositorySnapshot(canonical, branch, revision)
+
+    def get_readme(self, snapshot: RepositorySnapshot) -> ReadmeEvidence | None:
+        endpoint = f"/repos/{snapshot.repository.full_name}"
+        response = self._get(f"{endpoint}/readme", params={"ref": snapshot.commit_sha})
+        if response.status_code == 404:
+            try:
+                commit = _payload(self._get(f"{endpoint}/commits/{snapshot.commit_sha}"))
+            except GitHubError as error:
+                raise GitHubError(f"README absence could not be confirmed. {error}") from None
+            if commit.get("sha") != snapshot.commit_sha:
+                raise GitHubError("README absence could not be confirmed at the assessed commit.")
+            return None
+
+        payload = _payload(response)
+        path = payload.get("path")
+        content = payload.get("content")
+        if (
+            payload.get("type") != "file"
+            or not isinstance(path, str)
+            or not _is_file_path(path)
+            or payload.get("encoding") != "base64"
+            or not isinstance(content, str)
+        ):
+            raise GitHubError("GitHub did not return a readable README file.")
+
+        encoded = "".join(content.splitlines())
+        if len(encoded) > 4 * ((MAX_DOCUMENT_BYTES + 2) // 3):
+            raise GitHubError("The README exceeds the evidence size limit.")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+            text = data.decode("utf-8-sig")
+        except ValueError:
+            raise GitHubError("GitHub returned a README that could not be decoded as text.") from None
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raise GitHubError("The README exceeds the evidence size limit.")
+        return ReadmeEvidence(path, text)
+
+    def _get(self, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
+        try:
+            return self._transport.get(f"{API_ROOT}{path}", params=params, follow_redirects=False)
+        except httpx.TimeoutException:
+            raise GitHubError("GitHub did not respond in time. Try again.") from None
+        except (httpx.RequestError, httpx.InvalidURL):
+            raise GitHubError("Could not make a request to the GitHub API.") from None
+
+
+def _payload(response: httpx.Response) -> dict[str, Any]:
+    if response.status_code == 429 or (
+        response.status_code == 403
+        and ("retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0")
+    ):
+        raise GitHubError("GitHub's API rate limit was reached. Try again when the limit resets.")
+    if response.status_code in {401, 403}:
+        raise GitHubError("GitHub denied access. Check the repository URL or GitHub token.")
+    if response.status_code == 404:
+        raise GitHubError("The requested public repository or revision is unavailable.")
+    if response.status_code == 409:
+        raise GitHubError("The repository has no accessible commit to assess.")
+    if response.status_code != 200:
+        raise GitHubError(f"GitHub returned HTTP {response.status_code}.")
+    try:
+        data = response.json()
+    except ValueError:
+        raise GitHubError("GitHub returned an unexpected response.") from None
+    if not isinstance(data, dict):
+        raise GitHubError("GitHub returned an unexpected response.")
+    return data
+
+
+def _is_file_path(path: str) -> bool:
+    return (
+        "\\" not in path
+        and all(ord(character) >= 32 for character in path)
+        and all(part not in {"", ".", ".."} for part in path.split("/"))
+    )

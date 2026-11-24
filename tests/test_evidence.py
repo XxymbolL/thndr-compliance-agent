@@ -102,3 +102,32 @@ def test_rate_limited_document_records_incomplete_coverage():
         coverage = catalog.discover()
         assert "reports/eval.md" in dict(coverage.unavailable)
         assert not coverage.complete
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_paths"),
+    [
+        ("transcription examples", {"examples/inference.md"}),
+        ("where is model performance evaluated?", {"bench/testing.md"}),
+        ("limitations and model evaluation", {"reports/eval.md", "bench/testing.md"}),
+    ],
+)
+def test_ranked_search_returns_labeled_evidence(question, expected_paths):
+    with repo_transport() as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        hits = catalog.search(question)
+
+    assert expected_paths <= {hit.path for hit in hits}
+    for hit in hits:
+        assert hit.start_line <= hit.end_line
+        assert f"/blob/{SHA}/" in hit.source_url
+        assert hit.source_url.endswith(f"#L{hit.start_line}")
+    assert len({hit.evidence_id for hit in hits}) == len(hits)
+
+
+def test_ranked_search_keeps_unread_scope_visible_when_budget_runs_out():
+    with repo_transport() as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT, read_limit=1)
+        assert catalog.search("model card")
+        assert not catalog.discover().complete
+        assert "reports/eval.md" in catalog.discover().unread

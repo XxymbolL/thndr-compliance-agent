@@ -13,6 +13,7 @@ from thndr_compliance.github import (
     GitHubError,
     RepositorySnapshot,
 )
+from thndr_compliance.retrieval import BM25Index, EvidenceChunk
 
 TEXT_EXTENSIONS = {".adoc", ".markdown", ".md", ".mdx", ".rst", ".txt"}
 MODEL_CARD = re.compile(r"model[-_ .]?cards?(?:[-_ .].+)?", re.IGNORECASE)
@@ -45,6 +46,7 @@ class EvidenceCatalog:
         self._documents: dict[str, DocumentEvidence] = {}
         self._unavailable: dict[str, str] = {}
         self._issues: list[str] = []
+        self._index: BM25Index | None = None
 
     def discover(self) -> Coverage:
         if self._inventory is None:
@@ -70,8 +72,7 @@ class EvidenceCatalog:
             return self._documents[path]
         if path in self._unavailable:
             raise GitHubError(self._unavailable[path])
-        extra_reads = len(self._documents) + len(self._unavailable) - int(self._readme is not None)
-        if extra_reads >= self._read_limit:
+        if not self._can_read():
             raise GitHubError("The candidate document read limit has been reached.")
         try:
             document = self._github.get_file(self.snapshot, path)
@@ -81,9 +82,29 @@ class EvidenceCatalog:
             self._unavailable[path] = str(error)
             raise
         self._documents[path] = document
+        self._index = None
         if _is_model_card(path):
             self._add_linked_documents(document)
         return document
+
+    def search(self, query: str, *, limit: int = 5) -> tuple[EvidenceChunk, ...]:
+        if not query.strip() or len(query) > 500 or not 1 <= limit <= 10:
+            raise GitHubError("Supply a search query of up to 500 characters and a result limit from 1 to 10.")
+        pending = self.discover().unread
+        while pending and self._can_read():
+            try:
+                self.read(pending[0])
+            except GitHubError:
+                # Failed reads still count toward coverage and the read budget.
+                pass
+            pending = self.discover().unread
+        if self._index is None:
+            self._index = BM25Index(self.snapshot, tuple(self._documents.values()))
+        return self._index.search(query, limit=limit)
+
+    def _can_read(self) -> bool:
+        extra_reads = len(self._documents) + len(self._unavailable) - int(self._readme is not None)
+        return extra_reads < self._read_limit
 
     def _load_inventory(self) -> None:
         try:

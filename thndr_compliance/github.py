@@ -16,6 +16,8 @@ API_ROOT = "https://api.github.com"
 REPOSITORY_PATH = re.compile(r"/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,104})/?")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 MAX_DOCUMENT_BYTES = 64 * 1024
+SECURITY_PATHS = (".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md")
+LICENSE_PATH = re.compile(r"(?:licen[sc]es?|copying|unlicense)(?:[._-].+)?", re.IGNORECASE)
 
 
 class GitHubError(RuntimeError):
@@ -44,9 +46,15 @@ class RepositorySnapshot:
 
 
 @dataclass(frozen=True)
-class ReadmeEvidence:
+class DocumentEvidence:
     path: str
     text: str
+
+
+@dataclass(frozen=True)
+class LicenseEvidence:
+    path: str
+    spdx_id: str | None
 
 
 def parse_repository_url(url: str) -> Repository:
@@ -116,41 +124,68 @@ class GitHubClient:
             raise GitHubError("GitHub did not return a valid commit for the default branch.")
         return RepositorySnapshot(canonical, branch, revision)
 
-    def get_readme(self, snapshot: RepositorySnapshot) -> ReadmeEvidence | None:
+    def get_readme(self, snapshot: RepositorySnapshot) -> DocumentEvidence | None:
         endpoint = f"/repos/{snapshot.repository.full_name}"
         response = self._get(f"{endpoint}/readme", params={"ref": snapshot.commit_sha})
         if response.status_code == 404:
-            try:
-                commit = _payload(self._get(f"{endpoint}/commits/{snapshot.commit_sha}"))
-            except GitHubError as error:
-                raise GitHubError(f"README absence could not be confirmed. {error}") from None
-            if commit.get("sha") != snapshot.commit_sha:
-                raise GitHubError("README absence could not be confirmed at the assessed commit.")
+            self._confirm_revision(snapshot, "README")
             return None
+        return _document(_payload(response), "README")
+
+    def get_license(self, snapshot: RepositorySnapshot) -> LicenseEvidence | None:
+        endpoint = f"/repos/{snapshot.repository.full_name}"
+        params = {"ref": snapshot.commit_sha}
+        response = self._get(f"{endpoint}/license", params=params)
+        if response.status_code == 404:
+            entries = _response_data(self._get(f"{endpoint}/contents", params=params))
+            if not isinstance(entries, list) or len(entries) >= 1000:
+                raise GitHubError("The repository root could not be checked for license files.")
+            if any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("path"), str)
+                or not _is_file_path(item["path"])
+                or "/" in item["path"]
+                for item in entries
+            ):
+                raise GitHubError("GitHub returned an invalid repository root listing.")
+            candidates = sorted(item["path"] for item in entries if LICENSE_PATH.fullmatch(item["path"]))
+            return LicenseEvidence(candidates[0], None) if candidates else None
 
         payload = _payload(response)
         path = payload.get("path")
-        content = payload.get("content")
-        if (
-            payload.get("type") != "file"
-            or not isinstance(path, str)
-            or not _is_file_path(path)
-            or payload.get("encoding") != "base64"
-            or not isinstance(content, str)
-        ):
-            raise GitHubError("GitHub did not return a readable README file.")
+        if payload.get("type") != "file" or not isinstance(path, str) or not _is_file_path(path):
+            raise GitHubError("GitHub did not return a valid repository license file.")
+        license_info = payload.get("license")
+        spdx_id = license_info.get("spdx_id") if isinstance(license_info, dict) else None
+        return LicenseEvidence(path, spdx_id if isinstance(spdx_id, str) else None)
 
-        encoded = "".join(content.splitlines())
-        if len(encoded) > 4 * ((MAX_DOCUMENT_BYTES + 2) // 3):
-            raise GitHubError("The README exceeds the evidence size limit.")
+    def get_file(self, snapshot: RepositorySnapshot, path: str) -> DocumentEvidence | None:
+        if not _is_file_path(path):
+            raise GitHubError("The requested repository file path is invalid.")
+        endpoint = f"/repos/{snapshot.repository.full_name}/contents/{quote(path)}"
+        response = self._get(endpoint, params={"ref": snapshot.commit_sha})
+        if response.status_code == 404:
+            return None
+        document = _document(_payload(response), "repository document")
+        if document.path != path:
+            raise GitHubError("GitHub returned a different file than requested.")
+        return document
+
+    def get_security_policy(self, snapshot: RepositorySnapshot) -> DocumentEvidence | None:
+        for path in SECURITY_PATHS:
+            if policy := self.get_file(snapshot, path):
+                return policy
+        self._confirm_revision(snapshot, "Security policy")
+        return None
+
+    def _confirm_revision(self, snapshot: RepositorySnapshot, evidence_name: str) -> None:
+        endpoint = f"/repos/{snapshot.repository.full_name}/commits/{snapshot.commit_sha}"
         try:
-            data = base64.b64decode(encoded, validate=True)
-            text = data.decode("utf-8-sig")
-        except ValueError:
-            raise GitHubError("GitHub returned a README that could not be decoded as text.") from None
-        if len(data) > MAX_DOCUMENT_BYTES:
-            raise GitHubError("The README exceeds the evidence size limit.")
-        return ReadmeEvidence(path, text)
+            commit = _payload(self._get(endpoint))
+        except GitHubError as error:
+            raise GitHubError(f"{evidence_name} absence could not be confirmed. {error}") from None
+        if commit.get("sha") != snapshot.commit_sha:
+            raise GitHubError(f"{evidence_name} absence could not be confirmed at the assessed commit.")
 
     def _get(self, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
         try:
@@ -162,6 +197,13 @@ class GitHubClient:
 
 
 def _payload(response: httpx.Response) -> dict[str, Any]:
+    data = _response_data(response)
+    if not isinstance(data, dict):
+        raise GitHubError("GitHub returned an unexpected response.")
+    return data
+
+
+def _response_data(response: httpx.Response) -> Any:
     if response.status_code == 429 or (
         response.status_code == 403
         and ("retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0")
@@ -176,12 +218,33 @@ def _payload(response: httpx.Response) -> dict[str, Any]:
     if response.status_code != 200:
         raise GitHubError(f"GitHub returned HTTP {response.status_code}.")
     try:
-        data = response.json()
+        return response.json()
     except ValueError:
         raise GitHubError("GitHub returned an unexpected response.") from None
-    if not isinstance(data, dict):
-        raise GitHubError("GitHub returned an unexpected response.")
-    return data
+
+
+def _document(payload: dict[str, Any], label: str) -> DocumentEvidence:
+    path = payload.get("path")
+    content = payload.get("content")
+    if (
+        payload.get("type") != "file"
+        or not isinstance(path, str)
+        or not _is_file_path(path)
+        or payload.get("encoding") != "base64"
+        or not isinstance(content, str)
+    ):
+        raise GitHubError(f"GitHub did not return a readable {label} file.")
+    encoded = "".join(content.splitlines())
+    if len(encoded) > 4 * ((MAX_DOCUMENT_BYTES + 2) // 3):
+        raise GitHubError(f"The {label} exceeds the evidence size limit.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        text = data.decode("utf-8-sig")
+    except ValueError:
+        raise GitHubError(f"GitHub returned a {label} that could not be decoded as text.") from None
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise GitHubError(f"The {label} exceeds the evidence size limit.")
+    return DocumentEvidence(path, text)
 
 
 def _is_file_path(path: str) -> bool:

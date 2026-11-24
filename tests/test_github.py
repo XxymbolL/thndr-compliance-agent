@@ -119,3 +119,50 @@ def test_private_repository_cannot_be_assessed_even_with_access():
             GitHubClient(transport).resolve(
                 parse_repository_url("https://github.com/openai/whisper")
             )
+
+
+def test_license_404_checks_for_an_unidentified_license_at_the_same_revision():
+    def respond(request):
+        assert request.url.params["ref"] == COMMIT
+        if request.url.path.endswith("/license"):
+            return httpx.Response(404)
+        assert request.url.path.endswith("/contents")
+        return httpx.Response(200, json=[{"type": "file", "path": "COPYING"}])
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        snapshot = RepositorySnapshot(
+            parse_repository_url("https://github.com/openai/whisper"), "main", COMMIT
+        )
+        license_evidence = GitHubClient(transport).get_license(snapshot)
+
+    assert license_evidence.path == "COPYING"
+    assert license_evidence.spdx_id is None
+
+
+def test_security_uses_repo_paths_in_precedence_order():
+    paths = []
+
+    def respond(request):
+        assert request.url.params["ref"] == COMMIT
+        paths.append(request.url.path)
+        if request.url.path.endswith("/.github/SECURITY.md"):
+            return httpx.Response(404)
+        assert request.url.path.endswith("/contents/SECURITY.md")
+        return httpx.Response(200, json={
+            "type": "file",
+            "path": "SECURITY.md",
+            "encoding": "base64",
+            "content": base64.b64encode(b"Report vulnerabilities by email.").decode(),
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        snapshot = RepositorySnapshot(
+            parse_repository_url("https://github.com/openai/whisper"), "main", COMMIT
+        )
+        evidence = GitHubClient(transport).get_security_policy(snapshot)
+
+    assert evidence.path == "SECURITY.md"
+    assert paths == [
+        "/repos/openai/whisper/contents/.github/SECURITY.md",
+        "/repos/openai/whisper/contents/SECURITY.md",
+    ]

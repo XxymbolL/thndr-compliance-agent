@@ -1,21 +1,36 @@
 """Deterministic evaluation of repository evidence."""
 
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeVar
 
 from thndr_compliance.github import (
+    DocumentEvidence,
     GitHubClient,
     GitHubError,
-    ReadmeEvidence,
+    LicenseEvidence,
     RepositorySnapshot,
+    SECURITY_PATHS,
     parse_repository_url,
 )
 
 DOCUMENTATION_CRITERION = "The repository contains a README with non-whitespace text."
+LICENSING_CRITERION = "The repository uses MIT or Apache 2.0."
+SECURITY_CRITERION = "The repository contains a security reporting policy."
+APPROVED_LICENSES = {"MIT", "Apache-2.0"}
+REPORTING_ACTION = re.compile(r"\b(?:report|reporting|submit|disclose|contact|email)\b", re.I)
+SECURITY_CONTEXT = re.compile(r"\b(?:vulnerabilit\w*|security (?:issue|advisory|advisories|bug|team)|disclosure)\b", re.I)
+REPORTING_CHANNEL = re.compile(
+    r"\b(?:e-?mail|by|via|through|to|security advisor(?:y|ies)|security team)\b|https?://|@",
+    re.I,
+)
+PROHIBITION = re.compile(r"\b(?:do not|don't|never|avoid)\b", re.I)
+Evidence = TypeVar("Evidence")
 
 
 @dataclass(frozen=True)
-class DocumentationFinding:
+class Finding:
     status: Literal["PASS", "FAIL", "UNKNOWN"]
     explanation: str
     source_url: str | None = None
@@ -25,24 +40,42 @@ class DocumentationFinding:
 
 def check_readme(
     github: GitHubClient, url: str
-) -> tuple[RepositorySnapshot, DocumentationFinding]:
+) -> tuple[RepositorySnapshot, Finding]:
     snapshot = github.resolve(parse_repository_url(url))
+    return snapshot, _check(snapshot, github.get_readme, assess_readme)
+
+
+def check_objective_controls(
+    github: GitHubClient, snapshot: RepositorySnapshot
+) -> tuple[tuple[str, str, Finding], ...]:
+    return (
+        ("Documentation", DOCUMENTATION_CRITERION, _check(snapshot, github.get_readme, assess_readme)),
+        ("Licensing", LICENSING_CRITERION, _check(snapshot, github.get_license, assess_license)),
+        ("Security", SECURITY_CRITERION, _check(snapshot, github.get_security_policy, assess_security)),
+    )
+
+
+def _check(
+    snapshot: RepositorySnapshot,
+    retrieve: Callable[[RepositorySnapshot], Evidence | None],
+    assess: Callable[[RepositorySnapshot, Evidence | None], Finding],
+) -> Finding:
     try:
-        evidence = github.get_readme(snapshot)
+        evidence = retrieve(snapshot)
     except GitHubError as error:
-        return snapshot, DocumentationFinding(
+        return Finding(
             "UNKNOWN",
             str(error),
             remediation="Resolve the evidence retrieval issue and run the check again.",
         )
-    return snapshot, assess_readme(snapshot, evidence)
+    return assess(snapshot, evidence)
 
 
 def assess_readme(
-    snapshot: RepositorySnapshot, evidence: ReadmeEvidence | None
-) -> DocumentationFinding:
+    snapshot: RepositorySnapshot, evidence: DocumentEvidence | None
+) -> Finding:
     if evidence is None:
-        return DocumentationFinding(
+        return Finding(
             "FAIL",
             "No repository README was found at the assessed commit.",
             remediation="Add a repository README that describes the project.",
@@ -51,15 +84,75 @@ def assess_readme(
     for number, line in enumerate(evidence.text.split("\n"), start=1):
         excerpt = line.strip()
         if excerpt:
-            return DocumentationFinding(
+            return Finding(
                 "PASS",
                 "The README at the assessed commit contains non-whitespace text.",
                 source_url=snapshot.file_url(evidence.path, line=number),
                 excerpt=excerpt[:200],
             )
-    return DocumentationFinding(
+    return Finding(
         "FAIL",
         "The README at the assessed commit is empty or contains only whitespace.",
         source_url=snapshot.file_url(evidence.path),
         remediation="Add a description of the project to the README.",
+    )
+
+
+def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | None) -> Finding:
+    if evidence is None:
+        return Finding(
+            "FAIL",
+            "GitHub detected no license and no conventional license file was found in the repository root.",
+            remediation="Add an approved repository license if authorized to do so.",
+        )
+    source = snapshot.file_url(evidence.path)
+    if not evidence.spdx_id or evidence.spdx_id in {"NONE", "NOASSERTION", "Other"}:
+        return Finding(
+            "UNKNOWN",
+            "A license candidate exists, but GitHub did not identify its SPDX license.",
+            source_url=source,
+            remediation="Verify the license text and identify which license applies to the repository.",
+        )
+    if evidence.spdx_id in APPROVED_LICENSES:
+        return Finding("PASS", f"GitHub identifies the repository license as {evidence.spdx_id}.", source)
+    return Finding(
+        "FAIL",
+        f"GitHub identifies the license as {evidence.spdx_id}, outside the approved list.",
+        source_url=source,
+        remediation="Review the licensing requirement with the repository maintainer.",
+    )
+
+
+def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | None) -> Finding:
+    if evidence is None:
+        locations = ", ".join(SECURITY_PATHS)
+        return Finding(
+            "FAIL",
+            f"No repository security policy was found in {locations}.",
+            remediation="Add SECURITY.md with instructions for reporting vulnerabilities.",
+        )
+    for number, line in enumerate(evidence.text.split("\n"), start=1):
+        text = line.strip()
+        if text.startswith("#") or PROHIBITION.search(text):
+            continue
+        if REPORTING_ACTION.search(text) and SECURITY_CONTEXT.search(text) and REPORTING_CHANNEL.search(text):
+            return Finding(
+                "PASS",
+                "The repository security policy includes vulnerability reporting information.",
+                source_url=snapshot.file_url(evidence.path, line=number),
+                excerpt=text[:200],
+            )
+    source = snapshot.file_url(evidence.path)
+    if not evidence.text.strip():
+        return Finding(
+            "FAIL",
+            "The repository security policy is empty.",
+            source_url=source,
+            remediation="Add instructions for reporting security vulnerabilities.",
+        )
+    return Finding(
+        "UNKNOWN",
+        "A security policy file exists, but its reporting instructions could not be verified.",
+        source_url=source,
+        remediation="Review the policy for an actionable vulnerability reporting process.",
     )

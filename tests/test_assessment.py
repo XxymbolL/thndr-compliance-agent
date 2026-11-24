@@ -22,6 +22,10 @@ def github_fixture(readme_status=200, text="# Whisper", *, encoding="base64"):
             )
         if "/commits/" in request.url.path:
             return httpx.Response(200, json={"sha": COMMIT})
+        if request.url.path.endswith("/license"):
+            return httpx.Response(200, json={"type": "file", "path": "LICENSE", "license": {"spdx_id": "MIT"}})
+        if "/contents/" in request.url.path:
+            return httpx.Response(404)
         assert request.url.path.endswith("/readme")
         return httpx.Response(
             readme_status,
@@ -79,5 +83,54 @@ def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
     assert not app.exception
     assert any("PASS" in alert.value for alert in app.success)
     assert COMMIT in app.caption[0].value
-    (source,) = app.get("link_button")
+    source, license_source = app.get("link_button")
     assert source.proto.url == f"{REPO}/blob/{COMMIT}/README.md#L1"
+    assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
+    assert [heading.value for heading in app.subheader] == ["Documentation", "Licensing", "Security"]
+
+
+@pytest.mark.parametrize(
+    ("spdx_id", "expected_status"),
+    [("MIT", "PASS"), ("Apache-2.0", "PASS"), ("GPL-3.0", "FAIL"), ("NOASSERTION", "UNKNOWN")],
+)
+def test_license_rubric(spdx_id, expected_status):
+    from thndr_compliance.assessment import assess_license
+    from thndr_compliance.github import LicenseEvidence, RepositorySnapshot, parse_repository_url
+
+    snapshot = RepositorySnapshot(parse_repository_url(REPO), "main", COMMIT)
+    finding = assess_license(snapshot, LicenseEvidence("LICENSE", spdx_id))
+
+    assert finding.status == expected_status
+    assert finding.source_url == f"{REPO}/blob/{COMMIT}/LICENSE"
+
+
+def test_missing_license_and_policy_are_failed_controls():
+    from thndr_compliance.assessment import assess_license, assess_security
+    from thndr_compliance.github import RepositorySnapshot, parse_repository_url
+
+    snapshot = RepositorySnapshot(parse_repository_url(REPO), "main", COMMIT)
+    for finding in (assess_license(snapshot, None), assess_security(snapshot, None)):
+        assert finding.status == "FAIL"
+        assert finding.remediation
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_status"),
+    [
+        ("# Security\nReport security vulnerabilities through GitHub Security Advisories.", "PASS"),
+        ("# Security\nPlease report vulnerabilities via email.", "PASS"),
+        ("# Reporting vulnerabilities", "UNKNOWN"),
+        ("Do not report security vulnerabilities publicly.", "UNKNOWN"),
+        (" \n", "FAIL"),
+    ],
+)
+def test_security_rubric(text, expected_status):
+    from thndr_compliance.assessment import assess_security
+    from thndr_compliance.github import DocumentEvidence, RepositorySnapshot, parse_repository_url
+
+    snapshot = RepositorySnapshot(parse_repository_url(REPO), "main", COMMIT)
+    finding = assess_security(snapshot, DocumentEvidence(".github/SECURITY.md", text))
+
+    assert finding.status == expected_status
+    expected_url = f"{REPO}/blob/{COMMIT}/.github/SECURITY.md"
+    assert finding.source_url == (f"{expected_url}#L2" if expected_status == "PASS" else expected_url)

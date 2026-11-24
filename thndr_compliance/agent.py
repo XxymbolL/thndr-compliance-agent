@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
-from thndr_compliance.evidence import EvidenceCatalog, is_model_card_path
+from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.llm import (
     GatewayError,
@@ -75,6 +75,7 @@ class AssessmentResult:
     controls: tuple[tuple[str, str, Finding], ...]
     activity: tuple[ActivityEvent, ...]
     assessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    coverage: ReviewCoverage | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,8 @@ class EvidenceTools:
         self._seen: dict[str, _Source] = {}
         self._finding_sources: dict[str, Citation] = {}
         self._reviewed: set[str] = set()
+        self._partial: set[str] = set()
+        self._evidence_limit_hit = False
         self._budget = EVIDENCE_BUDGET
         self._inspected_catalog = False
         self._facts: tuple[tuple[str, str, Finding], ...] | None = None
@@ -112,6 +115,8 @@ class EvidenceTools:
         self._seen.clear()
         self._finding_sources.clear()
         self._reviewed.clear()
+        self._partial.clear()
+        self._evidence_limit_hit = False
         self._inspected_catalog = False
         self._budget = EVIDENCE_BUDGET
 
@@ -196,6 +201,10 @@ class EvidenceTools:
     def _share(self, evidence_id: str, path: str, text: str, start_line: int) -> dict:
         excerpt = text[: self._budget]
         self._budget -= len(excerpt)
+        if excerpt:
+            self._partial.add(path)
+        if len(excerpt) < len(text):
+            self._evidence_limit_hit = True
         previous = self._seen.get(evidence_id)
         if previous is None or len(previous.text) < len(excerpt):
             self._seen[evidence_id] = _Source(path, excerpt, start_line)
@@ -229,11 +238,22 @@ class EvidenceTools:
             permalink += f"-L{end}"
         return Citation(permalink, quote)
 
-    def complete_review(self) -> bool:
+    def review_coverage(self) -> ReviewCoverage:
+        coverage = self.catalog.coverage()
+        issues = list(coverage.issues)
         if not self._inspected_catalog:
-            return False
-        coverage = self.catalog.discover()
-        return coverage.complete and set(coverage.candidates) <= self._reviewed
+            issues.append("The model did not request document discovery or review.")
+        if self._evidence_limit_hit and any(path not in self._reviewed for path in coverage.candidates):
+            issues.append("The model evidence budget limited the text sent for review.")
+        unavailable = {path for path, _ in coverage.unavailable}
+        return ReviewCoverage(
+            reviewed=tuple(path for path in coverage.candidates if path in self._reviewed),
+            partial=tuple(path for path in coverage.candidates if path in self._partial - self._reviewed),
+            unreviewed=tuple(path for path in coverage.candidates
+                             if path not in self._reviewed and path not in self._partial and path not in unavailable),
+            unavailable=coverage.unavailable,
+            issues=tuple(issues),
+        )
 
 
 def run_tool_loop(
@@ -277,11 +297,15 @@ def parse_model_json(text: str) -> dict:
 def _document_finding(
     judgment: object, required: set[str], remediation: str, tools: EvidenceTools
 ) -> Finding:
+    coverage = tools.review_coverage()
     if not isinstance(judgment, dict):
-        return Finding("UNKNOWN", "The model did not return a valid judgment for this control.", remediation=remediation)
+        message = "The model did not return a valid judgment for this control."
+        if not coverage.complete:
+            message += f" {coverage.blocker()}"
+        return Finding("UNKNOWN", message, remediation="Retry the assessment at this commit.")
     status = judgment.get("status")
-    if status == "FAIL" and not tools.complete_review():
-        return Finding("UNKNOWN", "The applicable documents were not fully available for review.", remediation=remediation)
+    if status in ("FAIL", "UNKNOWN") and not coverage.complete:
+        return Finding("UNKNOWN", coverage.blocker(), remediation="Resolve the evidence gap and retry at this commit.")
     raw_citations = judgment.get("citations")
     if not isinstance(raw_citations, list) or len(raw_citations) > 6:
         raw_citations = []
@@ -297,7 +321,12 @@ def _document_finding(
         verified = tuple(citation for citation in citations if citation is not None) if valid else ()
         return Finding("FAIL", "The reviewed repository documents did not satisfy this control.",
                        remediation=remediation, citations=verified)
-    return Finding("UNKNOWN", "The available evidence did not support a verified judgment.", remediation=remediation)
+    reason = "The model's citations did not verify the required evidence." if status == "PASS" else (
+        "The available evidence did not support a verified judgment."
+    )
+    if not coverage.complete:
+        reason += f" {coverage.blocker()}"
+    return Finding("UNKNOWN", reason, remediation="Retry the assessment at this commit.")
 
 
 def run_assessment(
@@ -326,12 +355,12 @@ def run_assessment(
 
     documentation, licensing, security = tools.get_facts(origin="fallback")
     document_controls = tuple(
-        (name, criterion, Finding("UNKNOWN", error, remediation=remediation)
+        (name, criterion, Finding("UNKNOWN", error, remediation="Retry when the model API is available.")
          if error else _document_finding(response.get(key), required, remediation, tools))
         for key, name, criterion, required, remediation in CONTROL_DEFINITIONS
     )
     return AssessmentResult(snapshot, (documentation, licensing, *document_controls, security),
-                            tuple(tools.activity[activity_start:]))
+                            tuple(tools.activity[activity_start:]), coverage=tools.review_coverage())
 
 
 def _repair_citations(

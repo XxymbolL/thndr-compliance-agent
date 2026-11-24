@@ -83,6 +83,9 @@ def test_negative_judgment_cannot_use_search_results_as_complete_review():
     semantic = [finding for name, _, finding in result.controls if name in {"Model Documentation", "AI Transparency"}]
     assert all(finding.status == "UNKNOWN" for finding in semantic)
     assert all("review" in finding.explanation for finding in semantic)
+    assert "examples/inference.md" in result.coverage.partial
+    assert not result.coverage.reviewed
+    assert "docs/guide.md" in result.coverage.unreviewed
 
 
 def test_gateway_failure_uses_objective_fallback():
@@ -337,6 +340,7 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
 
     github = FlakyGitHub()
     tools = EvidenceTools(github, SNAPSHOT)
+    results = []
 
     def run(judgment):
         model = ScriptedModel([
@@ -345,11 +349,14 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
             ModelReply(json.dumps({"model_documentation": judgment})),
         ])
         result = run_assessment(github, SNAPSHOT, model, tools=tools)
+        results.append(result)
         return {name: finding for name, _, finding in result.controls}
 
     incomplete = {"status": "FAIL", "explanation": "No model card found.", "citations": []}
     first, second = run(incomplete), run(incomplete)
     assert first["Model Documentation"].status == second["Model Documentation"].status == "UNKNOWN"
+    assert "model-card.md" in first["Model Documentation"].explanation
+    assert "rate limit" in first["Model Documentation"].explanation
     assert first["Security"].status == second["Security"].status == "UNKNOWN"
     assert first["Documentation"].status == second["Documentation"].status == "PASS"
 
@@ -364,6 +371,19 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
     assert recovered["Security"].status == "FAIL"
     assert recovered["Licensing"] == first["Licensing"]
     assert github.calls == {"readme": 1, "license": 1, "security": 3, "inventory": 1, "model-card.md": 3}
+    assert dict(results[0].coverage.unavailable) == {"model-card.md": "GitHub's API rate limit was reached."}
+    assert results[-1].coverage.reviewed == ("model-card.md",)
+    assert not results[-1].coverage.unavailable
+    from thndr_compliance.report import render_markdown
+    assert "model-card.md — GitHub's API rate limit was reached." in render_markdown(results[0])
+    assert "rate limit" not in render_markdown(results[-1])
+    from thndr_compliance.chat import ask
+    before_chat = render_markdown(results[-1])
+    ask(ScriptedModel([
+        call("read_document", {"path": "README.md"}),
+        ModelReply('{"status":"unverified"}'),
+    ]), tools, "What is in the README?", report=results[-1])
+    assert render_markdown(results[-1]) == before_chat
 
 
 def test_streamlit_retry_keeps_the_saved_commit_when_the_branch_advances(monkeypatch):
@@ -424,3 +444,32 @@ def test_streamlit_retry_keeps_the_saved_commit_when_the_branch_advances(monkeyp
     assert github.resolutions == 2
     assert app.session_state["assessment_result"].snapshot == github.head
     assert not app.session_state["chat_history"]
+
+
+def test_unknown_finding_names_truncated_discovery():
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        call("list_candidate_documents"),
+        ModelReply('{"model_documentation":{"status":"UNKNOWN","citations":[]}}'),
+    ])
+    with repo_transport(truncated=True, objective=True) as transport:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+    findings = {name: finding for name, _, finding in result.controls}
+    assert findings["Model Documentation"].status == "UNKNOWN"
+    assert "truncated file inventory" in findings["Model Documentation"].explanation
+
+
+def test_truncated_payload_counts_as_partial_review(monkeypatch):
+    monkeypatch.setattr("thndr_compliance.agent.EVIDENCE_BUDGET", 4)
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        call("read_document", {"path": "models/model_card.md"}),
+        ModelReply('{"model_documentation":{"status":"FAIL","citations":[]}}'),
+    ])
+    with repo_transport(objective=True) as transport:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+    findings = {name: finding for name, _, finding in result.controls}
+    assert result.coverage.partial == ("models/model_card.md",)
+    assert not result.coverage.reviewed
+    assert findings["Model Documentation"].status == "UNKNOWN"
+    assert "evidence budget" in findings["Model Documentation"].explanation

@@ -33,6 +33,40 @@ class Coverage:
         return not (self.unread or self.unavailable or self.issues)
 
 
+@dataclass(frozen=True)
+class ReviewCoverage:
+    reviewed: tuple[str, ...]
+    partial: tuple[str, ...]
+    unreviewed: tuple[str, ...]
+    unavailable: tuple[tuple[str, str], ...]
+    issues: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not (self.partial or self.unreviewed or self.unavailable or self.issues)
+
+    def blocker(self) -> str:
+        parts = []
+        if self.unavailable:
+            path, reason = self.unavailable[0]
+            parts.append(f"Could not read {path}: {reason}")
+        if self.issues:
+            parts.append(self.issues[0])
+        if not parts:
+            parts.append(f"{len(self.partial) + len(self.unreviewed)} candidate file(s) still need full review.")
+        return " ".join(parts)
+
+    def sections(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        sections = (
+            ("Reviewed in full", self.reviewed),
+            ("Partially reviewed", self.partial),
+            ("Not reviewed", self.unreviewed),
+            ("Unavailable from GitHub", tuple(f"{path} — {reason}" for path, reason in self.unavailable)),
+            ("Discovery and limits", self.issues),
+        )
+        return tuple((label, items) for label, items in sections if items)
+
+
 class EvidenceCatalog:
     def __init__(
         self, github: GitHubClient, snapshot: RepositorySnapshot, *, read_limit: int = 16

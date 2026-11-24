@@ -61,7 +61,7 @@ def _render_assessment(result):
         icon=":material/download:",
     )
     for name, criterion, finding in controls:
-        with st.expander(f"{name} · {finding.status}", expanded=finding.status == "FAIL"):
+        with st.expander(f"{name} · {finding.status}", expanded=finding.status != "PASS"):
             st.write(criterion)
             alert = {"PASS": st.success, "FAIL": st.error, "UNKNOWN": st.warning}[finding.status]
             alert(f"{finding.status} — {finding.explanation}")
@@ -75,6 +75,15 @@ def _render_assessment(result):
                 st.link_button(f"Open {name.lower()} evidence", finding.source_url)
             if finding.remediation:
                 st.write(finding.remediation)
+    if result.coverage is not None:
+        with st.expander("Evidence coverage"):
+            st.caption("Applies to Model Documentation and AI Transparency on this assessment run.")
+            sections = result.coverage.sections()
+            if not sections:
+                st.text("No candidate documents were found.")
+            for label, items in sections:
+                st.markdown(f"**{label}**")
+                st.text("\n".join(items))
 
 
 def _assessment_page(repository_url):

@@ -39,4 +39,12 @@ def render_markdown(result: AssessmentResult) -> str:
                 lines.extend(["", *(f"> {_plain(line)}" for line in quote.splitlines())])
         if finding.remediation:
             lines.extend(["", f"**Next step** {_plain(finding.remediation)}"])
+    if result.coverage is not None:
+        lines.extend(["", "## Evidence coverage", "",
+                      "Applies to Model Documentation and AI Transparency on this assessment run."])
+        sections = result.coverage.sections()
+        if not sections:
+            lines.extend(["", "No candidate documents were found."])
+        for label, items in sections:
+            lines.extend(["", f"**{label}**", "", *(f"- {_plain(item)}" for item in items)])
     return "\n".join(lines) + "\n"

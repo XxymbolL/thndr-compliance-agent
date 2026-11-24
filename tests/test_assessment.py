@@ -94,6 +94,7 @@ def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
     assert [heading.value for heading in app.subheader] == [
         "Documentation", "Licensing", "Model Documentation", "AI Transparency", "Security",
     ]
+    assert app.get("download_button")[0].proto.label == "Download Markdown report"
 
 
 @pytest.mark.parametrize(

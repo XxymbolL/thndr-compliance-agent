@@ -3,6 +3,7 @@ import streamlit as st
 from thndr_compliance.agent import run_assessment
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
 from thndr_compliance.llm import GatewayError, model_client_from_env
+from thndr_compliance.report import render_markdown
 
 st.set_page_config(page_title="Thndr Compliance Agent", layout="wide")
 st.title("Thndr Compliance Agent")
@@ -32,6 +33,13 @@ if submitted:
 if result := st.session_state.get("assessment_result"):
     snapshot = result.snapshot
     st.caption(f"{snapshot.repository.full_name} · {snapshot.default_branch} · {snapshot.commit_sha}")
+    st.caption(f"Assessed {result.assessed_at.isoformat(timespec='seconds')}")
+    st.download_button(
+        "Download Markdown report",
+        render_markdown(result),
+        file_name=f"{snapshot.repository.owner}-{snapshot.repository.name}-{snapshot.commit_sha[:7]}.md",
+        mime="text/markdown",
+    )
     for name, criterion, finding in result.controls:
         st.subheader(name)
         st.write(criterion)

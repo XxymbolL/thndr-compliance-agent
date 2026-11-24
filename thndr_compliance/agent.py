@@ -2,7 +2,8 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
 from thndr_compliance.evidence import EvidenceCatalog, is_model_card_path
@@ -73,6 +74,7 @@ class AssessmentResult:
     snapshot: RepositorySnapshot
     controls: tuple[tuple[str, str, Finding], ...]
     activity: tuple[ActivityEvent, ...]
+    assessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 @dataclass(frozen=True)

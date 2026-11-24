@@ -96,12 +96,21 @@ class EvidenceTools:
         self._budget = EVIDENCE_BUDGET
         self._inspected_catalog = False
         self._facts: tuple[tuple[str, str, Finding], ...] | None = None
+        self._refresh_facts = False
 
-    def bind(self, github: GitHubClient) -> None:
+    def bind(self, github: GitHubClient, *, snapshot: RepositorySnapshot | None = None) -> None:
+        if snapshot is not None:
+            if snapshot.repository != self.snapshot.repository or snapshot.commit_sha != self.snapshot.commit_sha:
+                raise ValueError("Evidence tools can only be reused at the same repository and commit.")
+            self.snapshot = snapshot
         self.github = github
-        self.catalog.bind(github)
+        self.catalog.bind(github, self.snapshot)
 
-    def begin_turn(self) -> None:
+    def begin_turn(self, *, retry_failed: bool = False) -> None:
+        self.catalog.begin_turn(retry_failed=retry_failed)
+        self._refresh_facts = retry_failed
+        self._seen.clear()
+        self._finding_sources.clear()
         self._reviewed.clear()
         self._inspected_catalog = False
         self._budget = EVIDENCE_BUDGET
@@ -126,10 +135,13 @@ class EvidenceTools:
         return output
 
     def get_facts(self, *, origin: str) -> tuple[tuple[str, str, Finding], ...]:
-        if self._facts is None:
-            self._facts = check_objective_controls(self.github, self.snapshot)
+        if self._facts is None or (self._refresh_facts and any(f.retrieval_failed for _, _, f in self._facts)):
+            self._facts = check_objective_controls(
+                self.github, self.snapshot, previous=self._facts or (), get_readme=self.catalog.get_readme,
+            )
             outcome = "incomplete" if any(finding.status == "UNKNOWN" for _, _, finding in self._facts) else "ok"
             self.activity.append(ActivityEvent(FACTS, "README, license, security policy", outcome, origin))
+        self._refresh_facts = False
         return self._facts
 
     def dispatch(self, call: ToolCall) -> ToolResult:
@@ -296,7 +308,7 @@ def run_assessment(
     if tools.snapshot != snapshot:
         raise ValueError("Evidence tools must use the assessment snapshot.")
     tools.bind(github)
-    tools.begin_turn()
+    tools.begin_turn(retry_failed=True)
     activity_start = len(tools.activity)
     error = "The model API is unavailable."
     response = {}

@@ -40,31 +40,79 @@ class EvidenceCatalog:
         self._github = github
         self.snapshot = snapshot
         self._read_limit = read_limit
+        self._read_attempts = 0
         self._inventory: FileInventory | None = None
-        self._readme: str | None = None
+        self._inventory_error: str | None = None
+        self._readme: DocumentEvidence | None = None
+        self._readme_checked = False
+        self._readme_error: str | None = None
         self._candidates: set[str] = set()
         self._documents: dict[str, DocumentEvidence] = {}
         self._unavailable: dict[str, str] = {}
-        self._issues: list[str] = []
         self._index: BM25Index | None = None
 
-    def bind(self, github: GitHubClient) -> None:
+    def bind(self, github: GitHubClient, snapshot: RepositorySnapshot) -> None:
         self._github = github
+        if snapshot != self.snapshot:
+            self.snapshot = snapshot
+            self._rebuild_candidates()
+
+    def begin_turn(self, *, retry_failed: bool = False) -> None:
+        self._read_attempts = 0
+        if retry_failed:
+            self._inventory_error = None
+            self._readme_error = None
+            self._unavailable.clear()
+
+    def get_readme(self) -> DocumentEvidence | None:
+        if self._readme_error is not None:
+            raise GitHubError(self._readme_error)
+        if not self._readme_checked:
+            try:
+                self._readme = self._github.get_readme(self.snapshot)
+            except GitHubError as error:
+                self._readme_error = str(error)
+                raise
+            self._readme_checked = True
+            if self._readme is not None:
+                self._documents[self._readme.path] = self._readme
+                self._rebuild_candidates()
+        return self._readme
 
     def discover(self) -> Coverage:
-        if self._inventory is None:
-            self._load_inventory()
+        if self._inventory is None and self._inventory_error is None:
+            try:
+                self._inventory = self._github.list_files(self.snapshot)
+            except GitHubError as error:
+                self._inventory_error = str(error)
+            self._rebuild_candidates()
+        try:
+            self.get_readme()
+        except GitHubError:
+            pass
+        return self.coverage()
 
+    def coverage(self) -> Coverage:
         def priority(path: str) -> tuple[int, str]:
-            return (0 if path == self._readme else 1 if is_model_card_path(path) else 2, path)
+            return (0 if self._readme and path == self._readme.path else 1 if is_model_card_path(path) else 2, path)
 
         candidates = tuple(sorted(self._candidates, key=priority))
+        unread = tuple(path for path in candidates if path not in self._documents and path not in self._unavailable)
+        issues = []
+        if self._inventory_error is not None:
+            issues.append(f"File inventory: {self._inventory_error}")
+        elif self._inventory is not None and not self._inventory.complete:
+            issues.append("GitHub returned a truncated file inventory.")
+        if self._readme_error is not None:
+            issues.append(f"README: {self._readme_error}")
+        if unread and not self._can_read():
+            issues.append("The candidate document read limit was reached.")
         return Coverage(
             candidates,
             tuple(path for path in candidates if path in self._documents),
-            tuple(path for path in candidates if path not in self._documents and path not in self._unavailable),
-            tuple(sorted(self._unavailable.items())),
-            tuple(self._issues),
+            unread,
+            tuple((path, self._unavailable[path]) for path in candidates if path in self._unavailable),
+            tuple(issues),
         )
 
     def read(self, path: str) -> DocumentEvidence:
@@ -77,6 +125,7 @@ class EvidenceCatalog:
             raise GitHubError(self._unavailable[path])
         if not self._can_read():
             raise GitHubError("The candidate document read limit has been reached.")
+        self._read_attempts += 1
         try:
             document = self._github.get_file(self.snapshot, path)
             if document is None:
@@ -102,42 +151,37 @@ class EvidenceCatalog:
                 pass
             pending = self.discover().unread
         if self._index is None:
-            self._index = BM25Index(self.snapshot, tuple(self._documents.values()))
+            self._index = BM25Index(self.snapshot, tuple(
+                document for path, document in self._documents.items() if path in self._candidates
+            ))
         return self._index.search(query, limit=limit)
 
     def _can_read(self) -> bool:
-        extra_reads = len(self._documents) + len(self._unavailable) - int(self._readme is not None)
-        return extra_reads < self._read_limit
+        return self._read_attempts < self._read_limit
 
-    def _load_inventory(self) -> None:
-        try:
-            self._inventory = self._github.list_files(self.snapshot)
-            if not self._inventory.complete:
-                self._issues.append("GitHub returned a truncated file inventory.")
-        except GitHubError as error:
-            self._inventory = FileInventory(frozenset(), complete=False)
-            self._issues.append(str(error))
-        self._candidates.update(
-            path for path in self._inventory.paths
+    def _rebuild_candidates(self) -> None:
+        self._index = None
+        paths = self._inventory.paths if self._inventory is not None else ()
+        self._candidates = {
+            path for path in paths
             if is_model_card_path(path) or (path.casefold().startswith("docs/") and _is_text(path))
-        )
-        try:
-            readme = self._github.get_readme(self.snapshot)
-        except GitHubError as error:
-            self._issues.append(f"README: {error}")
-            return
-        if readme is not None:
-            self._readme = readme.path
-            self._documents[readme.path] = readme
-            self._candidates.add(readme.path)
-            self._add_linked_documents(readme)
+        }
+        if self._readme is not None:
+            self._candidates.add(self._readme.path)
+            self._add_linked_documents(self._readme)
+        pending = set(self._candidates)
+        while pending:
+            previous = set(self._candidates)
+            for path in pending:
+                if path in self._documents and is_model_card_path(path):
+                    self._add_linked_documents(self._documents[path])
+            pending = self._candidates - previous
 
     def _add_linked_documents(self, document: DocumentEvidence) -> None:
-        assert self._inventory is not None
         for match in MARKDOWN_LINK.finditer(document.text):
             path = _linked_path(match.group(1) or match.group(2), document.path, self.snapshot)
             if path and (_is_text(path) or is_model_card_path(path)):
-                if path in self._inventory.paths or not self._inventory.complete:
+                if self._inventory is None or not self._inventory.complete or path in self._inventory.paths:
                     self._candidates.add(path)
 
 

@@ -296,3 +296,131 @@ def test_a_bare_model_card_heading_fails_only_after_complete_review():
     with repo_transport(objective=True, extra_documents=documents) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
     assert next(finding for name, _, finding in result.controls if name == "Model Documentation").status == "FAIL"
+
+
+def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts():
+    from collections import Counter
+
+    from thndr_compliance.agent import EvidenceTools
+    from thndr_compliance.github import DocumentEvidence, FileInventory, GitHubError, LicenseEvidence
+
+    class FlakyGitHub:
+        def __init__(self):
+            self.calls = Counter()
+            self.available = False
+
+        def get_readme(self, snapshot):
+            assert snapshot == SNAPSHOT
+            self.calls["readme"] += 1
+            return DocumentEvidence("README.md", "# Repository")
+
+        def get_license(self, snapshot):
+            self.calls["license"] += 1
+            return LicenseEvidence("LICENSE", "NOASSERTION")
+
+        def get_security_policy(self, snapshot):
+            self.calls["security"] += 1
+            if not self.available:
+                raise GitHubError("GitHub's API rate limit was reached.")
+            return None
+
+        def list_files(self, snapshot):
+            self.calls["inventory"] += 1
+            return FileInventory(frozenset({"README.md", "model-card.md"}), True)
+
+        def get_file(self, snapshot, path):
+            assert snapshot == SNAPSHOT and path == "model-card.md"
+            self.calls[path] += 1
+            if not self.available:
+                raise GitHubError("GitHub's API rate limit was reached.")
+            return DocumentEvidence(path, "Speech recognition model trained on audio.")
+
+    github = FlakyGitHub()
+    tools = EvidenceTools(github, SNAPSHOT)
+
+    def run(judgment):
+        model = ScriptedModel([
+            call("check_repository_facts"),
+            call("read_document", {"path": "model-card.md"}),
+            ModelReply(json.dumps({"model_documentation": judgment})),
+        ])
+        result = run_assessment(github, SNAPSHOT, model, tools=tools)
+        return {name: finding for name, _, finding in result.controls}
+
+    incomplete = {"status": "FAIL", "explanation": "No model card found.", "citations": []}
+    first, second = run(incomplete), run(incomplete)
+    assert first["Model Documentation"].status == second["Model Documentation"].status == "UNKNOWN"
+    assert first["Security"].status == second["Security"].status == "UNKNOWN"
+    assert first["Documentation"].status == second["Documentation"].status == "PASS"
+
+    github.available = True
+    recovered = run({
+        "status": "PASS", "explanation": "The card describes the model.",
+        "citations": [{"kind": "model_card", "evidence_id": "file:model-card.md",
+                       "quote": "Speech recognition model trained on audio."}],
+    })
+    assert recovered["Model Documentation"].status == "PASS"
+    assert recovered["Model Documentation"].source_url == SNAPSHOT.file_url("model-card.md", line=1)
+    assert recovered["Security"].status == "FAIL"
+    assert recovered["Licensing"] == first["Licensing"]
+    assert github.calls == {"readme": 1, "license": 1, "security": 3, "inventory": 1, "model-card.md": 3}
+
+
+def test_streamlit_retry_keeps_the_saved_commit_when_the_branch_advances(monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import replace
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    from thndr_compliance.chat import ChatTurn
+    from thndr_compliance.github import DocumentEvidence, LicenseEvidence
+
+    class GitHub:
+        head = SNAPSHOT
+        resolutions = 0
+
+        def resolve(self, repository):
+            assert repository == SNAPSHOT.repository
+            self.resolutions += 1
+            return self.head
+
+        def get_readme(self, snapshot):
+            return DocumentEvidence("README.md", "# Repository")
+
+        def get_license(self, snapshot):
+            return LicenseEvidence("LICENSE", "MIT")
+
+        def get_security_policy(self, snapshot):
+            return None
+
+    github = GitHub()
+
+    @contextmanager
+    def github_client():
+        yield github
+
+    @contextmanager
+    def offline_model():
+        yield None
+
+    monkeypatch.setattr("thndr_compliance.github.open_github_client", github_client)
+    monkeypatch.setattr("thndr_compliance.llm.model_client_from_env", offline_model)
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+    app.text_input[0].set_value("https://github.com/example/research")
+    app.button[0].click().run()
+    assert not app.exception
+    assert app.session_state["assessment_result"].snapshot == SNAPSHOT
+    app.session_state["chat_history"] = (ChatTurn("Earlier question", "Earlier answer"),)
+    github.head = replace(SNAPSHOT, commit_sha="c" * 40)
+    next(button for button in app.button if button.label == "Retry at this commit").click().run()
+    assert not app.exception
+    assert github.resolutions == 1
+    assert app.session_state["assessment_result"].snapshot == SNAPSHOT
+    assert app.session_state["chat_history"][0].question == "Earlier question"
+
+    app.button[0].click().run()
+    assert not app.exception
+    assert github.resolutions == 2
+    assert app.session_state["assessment_result"].snapshot == github.head
+    assert not app.session_state["chat_history"]

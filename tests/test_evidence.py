@@ -150,3 +150,36 @@ def test_bm25_finds_each_labeled_document_in_the_benchmark():
     for item in fixture["questions"]:
         results = index.search(item["query"], limit=5)
         assert set(item["expected"]) <= {chunk.path for chunk in results}, item["query"]
+
+
+def test_explicit_rerun_refreshes_discovery_failures_and_read_budget():
+    class FlakyDiscovery:
+        available = False
+
+        def list_files(self, snapshot):
+            if not self.available:
+                raise GitHubError("Inventory is temporarily unavailable.")
+            from thndr_compliance.github import FileInventory
+            return FileInventory(frozenset({"docs/first.md", "docs/second.md"}), True)
+
+        def get_readme(self, snapshot):
+            if not self.available:
+                raise GitHubError("README is temporarily unavailable.")
+            return None
+
+        def get_file(self, snapshot, path):
+            return DocumentEvidence(path, "Evidence.")
+
+    github = FlakyDiscovery()
+    catalog = EvidenceCatalog(github, SNAPSHOT, read_limit=1)
+    assert len(catalog.discover().issues) == 2
+
+    github.available = True
+    catalog.begin_turn(retry_failed=True)
+    assert not catalog.discover().issues
+    assert catalog.read("docs/first.md").text == "Evidence."
+    with pytest.raises(GitHubError, match="read limit"):
+        catalog.read("docs/second.md")
+    catalog.begin_turn(retry_failed=True)
+    assert catalog.read("docs/second.md").text == "Evidence."
+    assert catalog.discover().complete

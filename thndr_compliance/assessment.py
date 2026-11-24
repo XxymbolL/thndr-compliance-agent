@@ -43,6 +43,7 @@ class Finding:
     excerpt: str | None = None
     remediation: str | None = None
     citations: tuple[Citation, ...] = ()
+    retrieval_failed: bool = False
 
 
 def check_readme(
@@ -53,12 +54,21 @@ def check_readme(
 
 
 def check_objective_controls(
-    github: GitHubClient, snapshot: RepositorySnapshot
+    github: GitHubClient, snapshot: RepositorySnapshot, *,
+    previous: tuple[tuple[str, str, Finding], ...] = (),
+    get_readme: Callable[[], DocumentEvidence | None] | None = None,
 ) -> tuple[tuple[str, str, Finding], ...]:
+    saved = {name: finding for name, _, finding in previous if not finding.retrieval_failed}
+    def readme(revision: RepositorySnapshot) -> DocumentEvidence | None:
+        return get_readme() if get_readme is not None else github.get_readme(revision)
+
     return (
-        ("Documentation", DOCUMENTATION_CRITERION, _check(snapshot, github.get_readme, assess_readme)),
-        ("Licensing", LICENSING_CRITERION, _check(snapshot, github.get_license, assess_license)),
-        ("Security", SECURITY_CRITERION, _check(snapshot, github.get_security_policy, assess_security)),
+        ("Documentation", DOCUMENTATION_CRITERION,
+         saved.get("Documentation") or _check(snapshot, readme, assess_readme)),
+        ("Licensing", LICENSING_CRITERION,
+         saved.get("Licensing") or _check(snapshot, github.get_license, assess_license)),
+        ("Security", SECURITY_CRITERION,
+         saved.get("Security") or _check(snapshot, github.get_security_policy, assess_security)),
     )
 
 
@@ -74,6 +84,7 @@ def _check(
             "UNKNOWN",
             str(error),
             remediation="Resolve the evidence retrieval issue and run the check again.",
+            retrieval_failed=True,
         )
     return assess(snapshot, evidence)
 

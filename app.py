@@ -18,8 +18,9 @@ def _context(github, repository, *, refresh=False):
             return tools
 
     snapshot = github.resolve(repository)
-    if tools is not None and tools.snapshot == snapshot:
-        tools.bind(github)
+    if (tools is not None and tools.snapshot.repository == snapshot.repository
+            and tools.snapshot.commit_sha == snapshot.commit_sha):
+        tools.bind(github, snapshot=snapshot)
         return tools
 
     tools = EvidenceTools(github, snapshot)
@@ -77,16 +78,17 @@ def _render_assessment(result):
 
 
 def _assessment_page(repository_url):
+    retry = st.session_state.pop("retry_assessment", False) and _matches_selection(repository_url)
     heading, action = st.columns([4, 1], vertical_alignment="center")
     with heading:
         st.title("Assessment")
     with action:
         submitted = st.button("Run assessment", type="primary", icon=":material/play_arrow:", width="stretch")
-    if submitted:
+    if submitted or retry:
         try:
             repository = parse_repository_url(repository_url)
             with st.spinner("Assessing repository evidence…"), open_github_client() as github:
-                tools = _context(github, repository, refresh=True)
+                tools = _context(github, repository, refresh=not retry)
                 try:
                     with model_client_from_env() as model:
                         result = run_assessment(github, tools.snapshot, model, tools=tools)
@@ -98,6 +100,11 @@ def _assessment_page(repository_url):
 
     result = st.session_state.get("assessment_result")
     if result is not None and _matches_selection(repository_url):
+        if any(finding.status == "UNKNOWN" for _, _, finding in result.controls):
+            st.button(
+                "Retry at this commit", icon=":material/refresh:",
+                on_click=lambda: st.session_state.update(retry_assessment=True),
+            )
         _render_assessment(result)
     else:
         with st.container(border=True):

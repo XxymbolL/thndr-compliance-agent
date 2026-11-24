@@ -91,8 +91,9 @@ def test_streamlit_form_displays_the_documentation_finding(monkeypatch):
     source, license_source = app.get("link_button")
     assert source.proto.url == f"{REPO}/blob/{COMMIT}/README.md#L1"
     assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
-    assert [heading.value for heading in app.subheader] == [
-        "Documentation", "Licensing", "Model Documentation", "AI Transparency", "Security",
+    assert [panel.label for panel in app.get("expander")] == [
+        "Documentation · PASS", "Licensing · PASS", "Model Documentation · UNKNOWN",
+        "AI Transparency · UNKNOWN", "Security · FAIL",
     ]
     assert app.get("download_button")[0].proto.label == "Download Markdown report"
 

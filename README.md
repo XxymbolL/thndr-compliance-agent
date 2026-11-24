@@ -28,9 +28,9 @@ python -m streamlit run app.py
 
 ## Assess a repository
 
-Enter a public repository URL such as `https://github.com/openai/whisper` and select **Run assessment**. The assessment tab shows the default branch, commit, time, findings, sources, and a Markdown download.
+Enter a public repository URL such as `https://github.com/openai/whisper` in the sidebar and select **Run assessment**. The **Assessment** page shows the default branch, commit, time, findings, sources, and a Markdown download. Expand a control to inspect its evidence.
 
-Use **Ask** before or after an assessment. For example, ask “What limitations are documented?” or “Why did the licensing control pass?” Follow-ups use the active repository and commit, along with verified findings and recent messages from that session. **Activity** shows model tool calls and any fallback retrieval.
+Open **Chat** from the sidebar before or after an assessment. For example, ask “What limitations are documented?” or “Why did the licensing control pass?” Follow-ups use the active repository and commit, along with verified findings and recent messages from that session. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval.
 
 ## Whisper demo
 

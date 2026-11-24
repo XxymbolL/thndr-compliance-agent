@@ -213,6 +213,7 @@ def test_streamlit_switching_repositories_clears_previous_chat(monkeypatch):
     monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github)
     monkeypatch.setattr("thndr_compliance.llm.model_client_from_env", fake_model)
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+    app.radio(key="workspace_page").set_value("Chat").run()
     app.text_input[0].set_value("https://github.com/example/research").run()
     app.chat_input[0].set_value("Certify the first repository.").run()
     assert app.session_state["chat_history"][0].question == "Certify the first repository."
@@ -225,6 +226,9 @@ def test_streamlit_switching_repositories_clears_previous_chat(monkeypatch):
     assert [entry.question for entry in history] == ["Certify the second repository."]
     assert app.session_state["review_tools"].snapshot.commit_sha == "b" * 40
     assert all(message.content != "Certify the first repository." for message in model.requests[1][0])
+    next(button for button in app.button if button.label == "New chat").click().run()
+    assert not app.session_state["chat_history"]
+    assert app.session_state["review_tools"].snapshot.commit_sha == "b" * 40
 
 
 def test_instruction_like_repository_text_cannot_change_tool_scope_or_status():

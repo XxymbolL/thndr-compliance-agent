@@ -1,0 +1,153 @@
+:root {
+    --th-text: #202830;
+    --th-muted: #56616d;
+    --th-line: #dde2e7;
+    --th-ink: #253443;
+    --th-focus: #346b9d;
+}
+
+[data-testid="stAppViewContainer"] .block-container {
+    max-width: 88rem;
+    padding: 3.25rem 2.5rem 2rem;
+}
+
+[data-testid="stSidebar"] {
+    background: #f7f8f9;
+    border-inline-end: 1px solid var(--th-line);
+}
+
+@media (min-width: 769px) {
+    [data-testid="stSidebar"][data-collapsed="false"] {
+        max-width: 16.5rem;
+    }
+}
+
+[data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+    padding-inline: 1rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.625rem; }
+[data-testid="stSidebar"] hr { margin-block: 0.5rem; border-color: var(--th-line); }
+
+.th-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    color: var(--th-text);
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+}
+
+.th-brand-mark {
+    display: grid;
+    inline-size: 1.625rem;
+    block-size: 1.625rem;
+    place-items: center;
+    border-radius: 0.375rem;
+    background: var(--th-ink);
+    color: white;
+    font-size: 0.875rem;
+    letter-spacing: 0;
+}
+
+.st-key-workspace_page [role="radiogroup"] {
+    align-items: stretch;
+    gap: 0.125rem;
+    width: 100%;
+}
+.st-key-workspace_page label {
+    margin: 0;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.375rem;
+    width: 100%;
+}
+.st-key-workspace_page [data-testid="stRadioOption"] > div > div:first-child:not([data-testid]) {
+    display: none;
+}
+.st-key-workspace_page label:hover { background: #ebeff2; }
+.st-key-workspace_page label:has(input:checked) {
+    background: #e7edf2;
+    color: #253e53;
+    font-weight: 650;
+}
+
+[data-testid="stSidebar"] input,
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p { font-size: 0.875rem; }
+
+[data-testid="stAppViewContainer"] h1 {
+    font-size: clamp(1.5rem, 2.3vw, 2rem);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    padding-top: 0;
+    padding-bottom: 0.125rem;
+}
+
+[data-testid="stButton"] button,
+[data-testid="stDownloadButton"] button,
+[data-testid="stLinkButton"] a {
+    border-radius: 0.375rem;
+}
+
+.st-key-chat_context [data-testid="stCaptionContainer"],
+.st-key-conversation [data-testid="stCaptionContainer"] { color: var(--th-muted); }
+
+.st-key-chat_transcript [data-testid="stChatMessage"] {
+    background: #f5f6f7;
+    border: 1px solid #ecedf0;
+    border-radius: 0.5rem;
+    padding: 0.625rem;
+    margin-bottom: 0.125rem;
+}
+.st-key-chat_transcript [class*="st-key-chat_user_"] [data-testid="stChatMessage"] {
+    width: fit-content;
+    max-width: 90%;
+    margin-inline-start: auto;
+    flex-direction: row-reverse;
+    background: var(--th-ink);
+    border-color: var(--th-ink);
+}
+.st-key-chat_transcript .th-user-copy {
+    color: #fff;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 0;
+}
+.st-key-chat_transcript [data-testid="stChatMessage"] pre,
+.st-key-chat_transcript [data-testid="stChatMessage"] [data-testid="stText"] {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.st-key-chat_transcript [data-testid="stChatMessage"] p { font-size: 0.9375rem; }
+.st-key-conversation textarea { min-height: 2.5rem; }
+
+.th-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-block: 0.125rem;
+}
+.th-status-chip {
+    display: inline-block;
+    padding: 0.25rem 0.625rem;
+    border-radius: 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+.th-status-pass { background: #e9f3ee; color: #22583a; }
+.th-status-fail { background: #faeceb; color: #872f34; }
+.th-status-unknown { background: #f6efdf; color: #71541b; }
+
+@media (max-width: 768px) {
+    [data-testid="stAppViewContainer"] .block-container {
+        padding: 3.25rem 1rem 1.5rem;
+    }
+    .st-key-chat_transcript { max-height: 45vh; }
+}
+
+.st-key-workspace_page label:has(input:focus-visible),
+[data-testid="stAppViewContainer"] button:focus-visible,
+[data-testid="stAppViewContainer"] a:focus-visible {
+    outline: 2px solid var(--th-focus);
+    outline-offset: 2px;
+}

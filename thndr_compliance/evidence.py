@@ -1,0 +1,159 @@
+"""Track document discovery, provenance, and read coverage for one revision."""
+
+import posixpath
+import re
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+from urllib.parse import unquote, urlsplit
+
+from thndr_compliance.github import (
+    DocumentEvidence,
+    FileInventory,
+    GitHubClient,
+    GitHubError,
+    RepositorySnapshot,
+)
+
+TEXT_EXTENSIONS = {".adoc", ".markdown", ".md", ".mdx", ".rst", ".txt"}
+MODEL_CARD = re.compile(r"model[-_ .]?cards?(?:[-_ .].+)?", re.IGNORECASE)
+MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
+
+
+@dataclass(frozen=True)
+class Coverage:
+    candidates: tuple[str, ...]
+    read: tuple[str, ...]
+    unread: tuple[str, ...]
+    unavailable: tuple[tuple[str, str], ...]
+    issues: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not (self.unread or self.unavailable or self.issues)
+
+
+class EvidenceCatalog:
+    def __init__(
+        self, github: GitHubClient, snapshot: RepositorySnapshot, *, read_limit: int = 16
+    ):
+        self._github = github
+        self.snapshot = snapshot
+        self._read_limit = read_limit
+        self._inventory: FileInventory | None = None
+        self._readme: str | None = None
+        self._candidates: set[str] = set()
+        self._documents: dict[str, DocumentEvidence] = {}
+        self._unavailable: dict[str, str] = {}
+        self._issues: list[str] = []
+
+    def discover(self) -> Coverage:
+        if self._inventory is None:
+            self._load_inventory()
+
+        def priority(path: str) -> tuple[int, str]:
+            return (0 if path == self._readme else 1 if _is_model_card(path) else 2, path)
+
+        candidates = tuple(sorted(self._candidates, key=priority))
+        return Coverage(
+            candidates,
+            tuple(path for path in candidates if path in self._documents),
+            tuple(path for path in candidates if path not in self._documents and path not in self._unavailable),
+            tuple(sorted(self._unavailable.items())),
+            tuple(self._issues),
+        )
+
+    def read(self, path: str) -> DocumentEvidence:
+        self.discover()
+        if path not in self._candidates:
+            raise GitHubError("The requested file is outside the evidence catalog.")
+        if path in self._documents:
+            return self._documents[path]
+        if path in self._unavailable:
+            raise GitHubError(self._unavailable[path])
+        extra_reads = len(self._documents) + len(self._unavailable) - int(self._readme is not None)
+        if extra_reads >= self._read_limit:
+            raise GitHubError("The candidate document read limit has been reached.")
+        try:
+            document = self._github.get_file(self.snapshot, path)
+            if document is None:
+                raise GitHubError("The indexed document could not be read at the assessed commit.")
+        except GitHubError as error:
+            self._unavailable[path] = str(error)
+            raise
+        self._documents[path] = document
+        if _is_model_card(path):
+            self._add_linked_documents(document)
+        return document
+
+    def _load_inventory(self) -> None:
+        try:
+            self._inventory = self._github.list_files(self.snapshot)
+            if not self._inventory.complete:
+                self._issues.append("GitHub returned a truncated file inventory.")
+        except GitHubError as error:
+            self._inventory = FileInventory(frozenset(), complete=False)
+            self._issues.append(str(error))
+        self._candidates.update(
+            path for path in self._inventory.paths
+            if _is_model_card(path) or (path.casefold().startswith("docs/") and _is_text(path))
+        )
+        try:
+            readme = self._github.get_readme(self.snapshot)
+        except GitHubError as error:
+            self._issues.append(f"README: {error}")
+            return
+        if readme is not None:
+            self._readme = readme.path
+            self._documents[readme.path] = readme
+            self._candidates.add(readme.path)
+            self._add_linked_documents(readme)
+
+    def _add_linked_documents(self, document: DocumentEvidence) -> None:
+        assert self._inventory is not None
+        for match in MARKDOWN_LINK.finditer(document.text):
+            path = _linked_path(match.group(1) or match.group(2), document.path, self.snapshot)
+            if path and (_is_text(path) or _is_model_card(path)):
+                if path in self._inventory.paths or not self._inventory.complete:
+                    self._candidates.add(path)
+
+
+def _is_text(path: str) -> bool:
+    return PurePosixPath(path).suffix.casefold() in TEXT_EXTENSIONS
+
+
+def _is_model_card(path: str) -> bool:
+    file = PurePosixPath(path)
+    named_card = (_is_text(path) or not file.suffix) and MODEL_CARD.fullmatch(file.stem)
+    return bool(named_card or (_is_text(path) and any(MODEL_CARD.fullmatch(part) for part in file.parts[:-1])))
+
+
+def _linked_path(target: str, source: str, snapshot: RepositorySnapshot) -> str | None:
+    try:
+        url = urlsplit(target)
+    except ValueError:
+        return None
+    if not url.path or url.query:
+        return None
+    path = unquote(url.path)
+    if url.scheme or url.netloc:
+        if url.scheme != "https" or url.netloc.casefold() != "github.com":
+            return None
+        prefix = f"/{snapshot.repository.full_name}/blob/"
+        if not path.casefold().startswith(prefix.casefold()):
+            return None
+        ref_path = path[len(prefix):]
+        for ref in sorted((snapshot.default_branch, snapshot.commit_sha), key=len, reverse=True):
+            if ref_path.startswith(f"{ref}/"):
+                path = "/" + ref_path[len(ref) + 1:]
+                break
+        else:
+            return None
+
+    resolved = posixpath.normpath(
+        path.lstrip("/") if path.startswith("/") else posixpath.join(posixpath.dirname(source), path)
+    )
+    if resolved in {".", ".."} or resolved.startswith("../") or "\\" in resolved:
+        return None
+    if any(ord(character) < 32 for character in resolved):
+        return None
+    return resolved

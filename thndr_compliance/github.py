@@ -39,6 +39,7 @@ class RepositorySnapshot:
     repository: Repository
     default_branch: str
     commit_sha: str
+    tree_sha: str | None = None
 
     def file_url(self, path: str, *, line: int | None = None) -> str:
         source = f"https://github.com/{self.repository.full_name}/blob/{self.commit_sha}/{quote(path)}"
@@ -55,6 +56,12 @@ class DocumentEvidence:
 class LicenseEvidence:
     path: str
     spdx_id: str | None
+
+
+@dataclass(frozen=True)
+class FileInventory:
+    paths: frozenset[str]
+    complete: bool
 
 
 def parse_repository_url(url: str) -> Repository:
@@ -119,10 +126,37 @@ class GitHubClient:
 
         owner, repo = name.split("/", 1)
         canonical = Repository(owner, repo)
-        revision = _payload(self._get(f"{endpoint}/commits/{quote(branch, safe='')}")).get("sha")
+        commit = _payload(self._get(f"{endpoint}/commits/{quote(branch, safe='')}"))
+        revision = commit.get("sha")
         if not isinstance(revision, str) or not COMMIT_SHA.fullmatch(revision):
             raise GitHubError("GitHub did not return a valid commit for the default branch.")
-        return RepositorySnapshot(canonical, branch, revision)
+        return RepositorySnapshot(canonical, branch, revision, _tree_sha(commit))
+
+    def list_files(self, snapshot: RepositorySnapshot) -> FileInventory:
+        endpoint = f"/repos/{snapshot.repository.full_name}"
+        tree_sha = snapshot.tree_sha
+        if tree_sha is None:
+            commit = _payload(self._get(f"{endpoint}/commits/{snapshot.commit_sha}"))
+            tree_sha = _tree_sha(commit) if commit.get("sha") == snapshot.commit_sha else None
+        if tree_sha is None:
+            raise GitHubError("The assessed commit's file tree could not be resolved.")
+
+        payload = _payload(self._get(f"{endpoint}/git/trees/{tree_sha}", params={"recursive": "1"}))
+        entries = payload.get("tree")
+        truncated = payload.get("truncated")
+        if payload.get("sha") != tree_sha or not isinstance(entries, list) or not isinstance(truncated, bool):
+            raise GitHubError("GitHub returned an invalid repository file inventory.")
+
+        paths = set()
+        for item in entries:
+            if not isinstance(item, dict) or item.get("type") not in ("blob", "tree", "commit"):
+                raise GitHubError("GitHub returned an invalid repository file inventory.")
+            if item.get("type") == "blob" and item.get("mode") != "120000":
+                path = item.get("path")
+                if not isinstance(path, str) or not _is_file_path(path):
+                    raise GitHubError("GitHub returned an invalid path in the repository file inventory.")
+                paths.add(path)
+        return FileInventory(frozenset(paths), complete=not truncated)
 
     def get_readme(self, snapshot: RepositorySnapshot) -> DocumentEvidence | None:
         endpoint = f"/repos/{snapshot.repository.full_name}"
@@ -194,6 +228,13 @@ class GitHubClient:
             raise GitHubError("GitHub did not respond in time. Try again.") from None
         except (httpx.RequestError, httpx.InvalidURL):
             raise GitHubError("Could not make a request to the GitHub API.") from None
+
+
+def _tree_sha(commit: dict[str, Any]) -> str | None:
+    details = commit.get("commit")
+    tree = details.get("tree") if isinstance(details, dict) else None
+    sha = tree.get("sha") if isinstance(tree, dict) else None
+    return sha if isinstance(sha, str) and COMMIT_SHA.fullmatch(sha) else None
 
 
 def _payload(response: httpx.Response) -> dict[str, Any]:

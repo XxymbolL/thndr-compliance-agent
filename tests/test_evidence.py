@@ -1,0 +1,104 @@
+import base64
+
+import httpx
+import pytest
+
+from thndr_compliance.evidence import EvidenceCatalog
+from thndr_compliance.github import GitHubClient, GitHubError, Repository, RepositorySnapshot
+
+SHA = "a" * 40
+TREE = "b" * 40
+SNAPSHOT = RepositorySnapshot(Repository("example", "research"), "main", SHA)
+ENDPOINT = "/repos/example/research"
+
+
+def repo_transport(*, truncated=False, file_status=200):
+    contents = {
+        "README.md": (
+            "[Supplement](reports/eval.md) "
+            "[Off repo](https://github.com/external/research/blob/main/card.md) "
+            "[Other revision](https://github.com/example/research/blob/other/private.md) "
+            "[Pinned](/examples/inference.md)"
+        ),
+        "docs/guide.md": "Guide.",
+        "models/model_card.md": "[Evaluation](../bench/testing.md)",
+        "reports/eval.md": "Limitations are documented here.",
+        "examples/inference.md": "Transcription examples.",
+        "bench/testing.md": "Model evaluation.",
+        "unrelated.md": "Out of scope.",
+        "src/main.py": "print(1)",
+    }
+
+    def respond(request):
+        assert request.url.host == "api.github.com"
+        path = request.url.path.removeprefix(ENDPOINT)
+        if path == f"/commits/{SHA}":
+            return httpx.Response(200, json={"sha": SHA, "commit": {"tree": {"sha": TREE}}})
+        if path == f"/git/trees/{TREE}":
+            assert request.url.params["recursive"] == "1"
+            return httpx.Response(200, json={
+                "sha": TREE,
+                "tree": [{"path": item, "type": "blob", "mode": "100644"} for item in contents],
+                "truncated": truncated,
+            })
+        assert request.url.params["ref"] == SHA
+        file_path = "README.md" if path == "/readme" else path.removeprefix("/contents/")
+        assert file_path in contents
+        status = 200 if file_path == "README.md" else file_status
+        return httpx.Response(status, json={
+            "type": "file",
+            "path": file_path,
+            "encoding": "base64",
+            "content": base64.b64encode(contents[file_path].encode()).decode(),
+        })
+
+    return httpx.Client(transport=httpx.MockTransport(respond))
+
+
+def test_catalog_discovers_nested_and_same_repo_linked_documents():
+    with repo_transport() as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        coverage = catalog.discover()
+        assert coverage.candidates == (
+            "README.md", "models/model_card.md", "docs/guide.md", "examples/inference.md", "reports/eval.md",
+        )
+        assert coverage.read == ("README.md",)
+        assert not coverage.complete
+        card = catalog.read("models/model_card.md")
+        assert "bench/testing.md" in catalog.discover().candidates
+        assert card.text.startswith("[Evaluation]")
+        for path in catalog.discover().unread:
+            catalog.read(path)
+        assert catalog.discover().complete
+        with pytest.raises(GitHubError, match="outside the evidence catalog"):
+            catalog.read("unrelated.md")
+
+
+def test_truncated_inventory_never_establishes_complete_coverage():
+    with repo_transport(truncated=True) as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        for path in catalog.discover().unread:
+            catalog.read(path)
+        coverage = catalog.discover()
+        assert not coverage.complete
+        assert any("truncated" in issue for issue in coverage.issues)
+
+
+def test_read_limit_keeps_unread_documents_visible():
+    with repo_transport() as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT, read_limit=1)
+        doc = catalog.read("docs/guide.md")
+        assert catalog.read("docs/guide.md") is doc
+        with pytest.raises(GitHubError, match="read limit"):
+            catalog.read("reports/eval.md")
+        assert "reports/eval.md" in catalog.discover().unread
+
+
+def test_rate_limited_document_records_incomplete_coverage():
+    with repo_transport(file_status=429) as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        with pytest.raises(GitHubError, match="rate limit"):
+            catalog.read("reports/eval.md")
+        coverage = catalog.discover()
+        assert "reports/eval.md" in dict(coverage.unavailable)
+        assert not coverage.complete

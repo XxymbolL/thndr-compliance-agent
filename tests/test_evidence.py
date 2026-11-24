@@ -1,10 +1,14 @@
 import base64
+import json
+from pathlib import Path
 
 import httpx
 import pytest
 
 from thndr_compliance.evidence import EvidenceCatalog
 from thndr_compliance.github import GitHubClient, GitHubError, Repository, RepositorySnapshot
+from thndr_compliance.github import DocumentEvidence
+from thndr_compliance.retrieval import BM25Index
 
 SHA = "a" * 40
 TREE = "b" * 40
@@ -135,3 +139,13 @@ def test_ranked_search_keeps_unread_scope_visible_when_budget_runs_out():
         assert catalog.search("model card")
         assert not catalog.discover().complete
         assert "reports/eval.md" in catalog.discover().unread
+
+
+def test_bm25_finds_each_labeled_document_in_the_benchmark():
+    fixture = json.loads((Path(__file__).parent / "fixtures/retrieval.json").read_text())
+    documents = tuple(DocumentEvidence(path, text) for path, text in fixture["documents"].items())
+    index = BM25Index(SNAPSHOT, documents)
+
+    for item in fixture["questions"]:
+        results = index.search(item["query"], limit=5)
+        assert set(item["expected"]) <= {chunk.path for chunk in results}, item["query"]

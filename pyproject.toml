@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10"]
+eval = ["fastembed==0.9.1"]
 
 [tool.setuptools.packages.find]
 include = ["thndr_compliance*"]

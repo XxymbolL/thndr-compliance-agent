@@ -24,7 +24,7 @@ class EvidenceChunk:
     source_url: str
 
 
-def _chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) -> list[EvidenceChunk]:
+def document_chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) -> list[EvidenceChunk]:
     lines = document.text.split("\n")
     chunks = []
     for offset in range(0, len(lines), CHUNK_LINES):
@@ -54,7 +54,7 @@ def _chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) -> list[Ev
 
 class BM25Index:
     def __init__(self, snapshot: RepositorySnapshot, documents: tuple[DocumentEvidence, ...]):
-        self._chunks = tuple(chunk for document in documents for chunk in _chunks(snapshot, document))
+        self._chunks = tuple(chunk for document in documents for chunk in document_chunks(snapshot, document))
         self._counts = tuple(
             Counter(TOKEN.findall(f"{chunk.path} {chunk.text}".casefold())) for chunk in self._chunks
         )

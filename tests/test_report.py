@@ -36,6 +36,7 @@ def test_report_uses_the_same_control_results_and_pinned_citations():
     assert "2026-01-02T03:04:00+00:00" in rendered
     assert "## Summary" in rendered
     assert "2 PASS · 2 FAIL · 1 UNKNOWN" in rendered
+    assert "| Documentation — Nonempty README | `PASS` |" in rendered
     assert "| Model Documentation | `UNKNOWN` |" in rendered
     assert "## Scope and methodology" in rendered
     assert "GitHub REST" in rendered

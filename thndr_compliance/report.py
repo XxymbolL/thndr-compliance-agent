@@ -30,6 +30,10 @@ def status_counts(result: AssessmentResult) -> dict[str, int]:
             for status in STATUS_DEFINITIONS}
 
 
+def control_summary_label(title: str) -> str:
+    return "Documentation — Nonempty README" if title == "Documentation" else title
+
+
 def summary_action(finding: Finding) -> str:
     return finding.remediation if finding.status != "PASS" and finding.remediation else ""
 
@@ -67,7 +71,7 @@ def render_markdown(result: AssessmentResult) -> str:
     ]
     for title, _, finding in result.controls:
         action = _plain(" ".join(summary_action(finding).split()))
-        lines.append(f"| {_plain(title)} | `{finding.status}` | {action} |")
+        lines.append(f"| {_plain(control_summary_label(title))} | `{finding.status}` | {action} |")
     lines.extend(["", "## Scope and methodology"])
     for paragraph in SCOPE_AND_METHOD:
         lines.extend(["", paragraph])

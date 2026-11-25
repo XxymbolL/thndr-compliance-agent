@@ -8,7 +8,13 @@ from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.chat import ChatAnswer, ChatTurn, ask
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
 from thndr_compliance.llm import GatewayError, model_client_from_env
-from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
+from thndr_compliance.report import (
+    COVERAGE_DESCRIPTION,
+    citation_label,
+    control_summary_label,
+    render_markdown,
+    status_counts,
+)
 from thndr_compliance.report_pdf import render_pdf
 
 
@@ -153,7 +159,7 @@ def _render_assessment(result):
         selected = st.radio(
             "Assessment controls", tuple(controls), key="assessment_control",
             label_visibility="collapsed", width="stretch",
-            format_func=lambda name: f"{name} · {controls[name][1].status}",
+            format_func=lambda name: f"{control_summary_label(name)} · {controls[name][1].status}",
         )
     with detail, st.container(border=True, key="finding_inspector"):
         if result.coverage is None:

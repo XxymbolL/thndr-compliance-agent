@@ -69,6 +69,15 @@ def test_an_unreadable_readme_produces_unknown():
     assert finding.source_url is None
 
 
+def test_one_letter_readme_meets_the_nonempty_criterion():
+    with github_fixture(text="a") as transport:
+        _, finding = check_readme(GitHubClient(transport), REPO)
+
+    assert finding.status == "PASS"
+    assert finding.excerpt == "a"
+    assert finding.source_url == f"{REPO}/blob/{COMMIT}/README.md#L1"
+
+
 def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     from thndr_compliance import report_pdf
 
@@ -102,7 +111,7 @@ def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     [source] = app.get("link_button")
     assert source.proto.url == f"{REPO}/blob/{COMMIT}/README.md#L1"
     assert app.radio(key="assessment_control").options == [
-        "Documentation · PASS", "Licensing · PASS", "Model Documentation · UNKNOWN",
+        "Documentation — Nonempty README · PASS", "Licensing · PASS", "Model Documentation · UNKNOWN",
         "AI Transparency · UNKNOWN", "Security · FAIL",
     ]
 

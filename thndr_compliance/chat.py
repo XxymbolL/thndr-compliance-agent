@@ -4,7 +4,9 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from thndr_compliance.agent import ActivityEvent, AssessmentResult, EvidenceTools, parse_model_json, run_tool_loop
+from thndr_compliance.agent import (
+    ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, parse_model_json, run_tool_loop,
+)
 from thndr_compliance.assessment import Citation
 from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage
 
@@ -16,8 +18,9 @@ reuse its verified findings and source IDs. If the user asks for an external com
 (such as GDPR, SOC 2, or a general legal certification), use out_of_scope. If evidence is insufficient,
 use unverified. Do not infer absence from ranked search. Return one JSON object with status
 (answer, unverified, or out_of_scope), an answer string, and citations. For status answer, provide at
-least one citation object. For a supplied finding (IDs beginning with finding: or fact:), give only
-the evidence_id. For a searched or read document, give the evidence_id and an exact short quote.
+least one reference object. To explain a control's decision, use the top-level finding or fact
+evidence_id alone and identify it as a finding. For verbatim evidence attached to a finding, use
+the nested evidence_id. For a searched or read document, give the evidence_id and an exact short quote.
 Refer to the source ID, not a URL of your own. Keep your answer concise and supported by the evidence."""
 
 
@@ -26,6 +29,7 @@ class ChatAnswer:
     status: str
     text: str
     citations: tuple[Citation, ...] = ()
+    findings: tuple[FindingReference, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,7 @@ class ChatTurn:
     answer: str
     citations: tuple[Citation, ...] = ()
     activity: tuple[ActivityEvent, ...] = ()
+    findings: tuple[FindingReference, ...] = ()
 
 
 def ask(
@@ -74,10 +79,11 @@ def ask(
         payload.get("status") == "answer" and isinstance(text, str) and text.strip()
         and isinstance(raw, list) and 1 <= len(raw) <= 6
     ):
-        verified = [tools.citation(value) for value in raw]
-        if all(citation is not None for citation in verified):
-            citations = tuple(dict.fromkeys(citation for citation in verified if citation is not None))
-            return ChatAnswer("answer", text.strip()[:1600], citations)
+        verified = tuple(dict.fromkeys(tools.finding_reference(value) or tools.citation(value) for value in raw))
+        if None not in verified:
+            citations = tuple(value for value in verified if isinstance(value, Citation))
+            findings = tuple(value for value in verified if isinstance(value, FindingReference))
+            return ChatAnswer("answer", text.strip()[:1600], citations, findings)
     return ChatAnswer(
         "unverified",
         "I could not verify an answer from evidence at this commit. Try asking about a specific document or control.",

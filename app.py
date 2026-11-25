@@ -211,7 +211,8 @@ def _submit_question(repository_url, question, *, on_activity):
         except GatewayError as error:
             answer = ChatAnswer("unverified", str(error))
         activity = tuple(tools.activity[activity_start:])
-        st.session_state["chat_history"] = (*history[-19:], ChatTurn(question, answer.text, answer.citations, activity))
+        turn = ChatTurn(question, answer.text, answer.citations, activity, answer.findings)
+        st.session_state["chat_history"] = (*history[-19:], turn)
 
 
 def _chat_context(repository_url):
@@ -261,6 +262,15 @@ def _chat_message(turn, index):
             for event in turn.activity:
                 _tool_activity_row(panel, event)
         st.text(turn.answer)
+        if turn.findings:
+            with st.expander("Assessment findings", expanded=True):
+                for finding in turn.findings:
+                    st.text(f"{finding.control} · {finding.status}")
+                    st.text(finding.explanation)
+                    if finding.missing_paths:
+                        st.text("\n".join(f"{path} — Not found" for path in finding.missing_paths))
+                    if finding.source_url:
+                        st.link_button(f"Open {finding.control.lower()} file", finding.source_url)
         if turn.citations:
             with st.expander(f"Sources · {len(turn.citations)}", expanded=True):
                 for number, citation in enumerate(turn.citations, 1):

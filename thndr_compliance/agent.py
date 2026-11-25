@@ -76,6 +76,15 @@ class ActivityEvent:
 
 
 @dataclass(frozen=True)
+class FindingReference:
+    control: str
+    status: str
+    explanation: str
+    missing_paths: tuple[str, ...] = ()
+    source_url: str | None = None
+
+
+@dataclass(frozen=True)
 class AssessmentResult:
     snapshot: RepositorySnapshot
     controls: tuple[tuple[str, str, Finding], ...]
@@ -136,6 +145,7 @@ class EvidenceTools:
         self.activity: list[ActivityEvent] = []
         self._seen: dict[str, _Source] = {}
         self._finding_sources: dict[str, Citation] = {}
+        self._finding_references: dict[str, FindingReference] = {}
         self._reviewed: set[str] = set()
         self._partial: set[str] = set()
         self._evidence_limit_hit = False
@@ -157,6 +167,7 @@ class EvidenceTools:
         self._refresh_facts = retry_failed
         self._seen.clear()
         self._finding_sources.clear()
+        self._finding_references.clear()
         self._reviewed.clear()
         self._partial.clear()
         self._evidence_limit_hit = False
@@ -168,19 +179,33 @@ class EvidenceTools:
         self._finding_sources = {
             key: value for key, value in self._finding_sources.items() if not key.startswith(f"{prefix}:")
         }
-        revision = f"https://github.com/{self.snapshot.repository.full_name}/tree/{self.snapshot.commit_sha}"
+        file_prefix = f"https://github.com/{self.snapshot.repository.full_name}/blob/{self.snapshot.commit_sha}/"
         for index, (title, _, finding) in enumerate(findings):
-            citations = finding.citations or (Citation(
-                finding.source_url or revision, finding.excerpt or finding.explanation,
-            ),)
+            reference_id = f"{prefix}:{index}"
+            source_url = finding.source_url if (finding.source_url or "").startswith(file_prefix) else None
+            self._finding_references[reference_id] = FindingReference(
+                title, finding.status, finding.explanation, finding.missing_paths, source_url,
+            )
+            citations = finding.citations
+            if not citations and source_url and finding.excerpt:
+                citations = (Citation(source_url, finding.excerpt),)
             entries = []
             for number, citation in enumerate(citations):
+                if not citation.quote.strip() or not citation.source_url.startswith(file_prefix):
+                    continue
                 key = f"{prefix}:{index}:{number}"
                 self._finding_sources[key] = citation
                 entries.append({"evidence_id": key, "quote": citation.quote})
-            output.append({"control": title, "status": finding.status,
-                           "explanation": finding.explanation, "evidence": entries})
+            output.append({"evidence_id": reference_id, "control": title, "status": finding.status,
+                           "explanation": finding.explanation, "missing_paths": finding.missing_paths,
+                           "evidence": entries})
         return output
+
+    def finding_reference(self, value: object) -> FindingReference | None:
+        if not isinstance(value, dict) or set(value) != {"evidence_id"}:
+            return None
+        key = value["evidence_id"]
+        return self._finding_references.get(key) if isinstance(key, str) else None
 
     def get_facts(self, *, origin: str) -> tuple[tuple[str, str, Finding], ...]:
         if self._facts is None or (self._refresh_facts and any(f.retrieval_failed for _, _, f in self._facts)):

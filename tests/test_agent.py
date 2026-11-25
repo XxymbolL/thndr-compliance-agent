@@ -586,3 +586,30 @@ def test_model_card_citations_must_contain_prose_in_the_card(path, document, quo
         tools.dispatch(ToolCall("read", "read_document", json.dumps({"path": path})))
         result = tools.citation({"kind": "model_card", "evidence_id": f"file:{path}", "quote": quote})
     assert result is None
+
+
+def test_chat_labels_generated_security_explanation_as_a_finding():
+    from thndr_compliance.agent import AssessmentResult, EvidenceTools
+    from thndr_compliance.assessment import assess_security
+    from thndr_compliance.chat import ask
+    from thndr_compliance.github import SECURITY_PATHS
+
+    report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
+    model = ScriptedModel([
+        ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0"}]}'),
+        ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0","quote":"The policy was absent."}]}'),
+        ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0"}]}'),
+    ])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        question = "Why did Security fail?"
+        answer = ask(model, tools, question, report=report)
+        rejected_quote = ask(model, tools, question, report=report)
+        stale_reference = ask(model, tools, question)
+
+    assert answer.status == "answer"
+    assert not answer.citations
+    [finding] = answer.findings
+    assert (finding.control, finding.status, finding.missing_paths) == ("Security", "FAIL", SECURITY_PATHS)
+    assert rejected_quote.status == "unverified"
+    assert stale_reference.status == "unverified"

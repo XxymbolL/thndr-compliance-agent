@@ -671,7 +671,9 @@ def test_conflicting_agent_proposals_are_recorded_without_replacing_objective_re
     assert len(model.requests) == 2
 
 
-@pytest.mark.parametrize("scenario", ["heading", "irrelevant", "rate-limit", "timeout", "tool-limit", "round-limit"])
+@pytest.mark.parametrize("scenario", [
+    "heading", "irrelevant", "rate-limit", "timeout", "tool-limit", "round-limit", "deadline", "evidence-limit",
+])
 def test_one_document_review_can_read_remaining_files_without_changing_valid_findings(scenario, monkeypatch):
     from dataclasses import replace
 
@@ -709,7 +711,20 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     if scenario == "round-limit":
         monkeypatch.setattr("thndr_compliance.agent.MAX_ROUNDS", 2)
         retry_replies = []
-    model = ScriptedModel([
+    if scenario == "evidence-limit":
+        monkeypatch.setattr("thndr_compliance.agent.EVIDENCE_BUDGET", len(readme) + len(model_card) + 1)
+    elapsed = 0
+
+    class ReviewModel(ScriptedModel):
+        def complete(self, messages, **kwargs):
+            nonlocal elapsed
+            result = super().complete(messages, **kwargs)
+            if scenario == "deadline" and len(self.requests) == 3:
+                elapsed = 121
+            return result
+
+    monkeypatch.setattr("thndr_compliance.agent.monotonic", lambda: elapsed)
+    model = ReviewModel([
         call("check_repository_facts"),
         ModelReply("", (ToolCall("readme", "read_document", '{"path":"README.md"}'),
                         ToolCall("card", "read_document", '{"path":"model-card.md"}'))),
@@ -729,7 +744,7 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     assert findings[sibling_title].status == "PASS"
     assert findings[sibling_title].explanation == positive["explanation"]
     assert findings[target_title].status == ("FAIL" if scenario in ("heading", "irrelevant") else "UNKNOWN")
-    if scenario != "round-limit":
+    if scenario not in ("round-limit", "deadline"):
         prompt = model.requests[3][0][-1].content
         assert target in prompt and "docs/guide.md" in prompt and snapshot.commit_sha in prompt
         assert sibling not in prompt
@@ -743,5 +758,11 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     elif scenario == "round-limit":
         assert "model-round limit" in findings[target_title].explanation
         assert len(model.requests) == 3
+    elif scenario == "deadline":
+        assert "assessment time budget" in findings[target_title].explanation
+        assert len(model.requests) == 3
+    elif scenario == "evidence-limit":
+        assert "evidence budget" in findings[target_title].explanation
+        assert result.coverage.partial == ("docs/guide.md",)
     else:
         assert result.coverage.complete

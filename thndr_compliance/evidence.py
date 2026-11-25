@@ -101,6 +101,9 @@ class EvidenceCatalog:
     def cached_document(self, path: str) -> DocumentEvidence | None:
         return self._documents.get(path)
 
+    def can_supply(self, path: str) -> bool:
+        return path in self._documents or (path not in self._unavailable and self._can_read())
+
     def get_readme(self) -> DocumentEvidence | None:
         if self._readme_error is not None:
             raise GitHubError(self._readme_error)

@@ -80,6 +80,10 @@ def test_negative_judgment_cannot_use_search_results_as_complete_review():
             key: {"status": "FAIL", "explanation": "Evidence is missing.", "citations": []}
             for key in ("model_documentation", "ai_transparency")
         })),
+        ModelReply(json.dumps({
+            key: {"status": "UNKNOWN", "explanation": "Only excerpts reviewed.", "citations": []}
+            for key in ("model_documentation", "ai_transparency")
+        })),
     ])
     with repo_transport(objective=True) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -640,3 +644,104 @@ def test_assessment_budget_stops_new_work_and_reports_fallback_progress(monkeypa
     assert by_name["Documentation"].status == "PASS"
     assert by_name["Model Documentation"].status == "UNKNOWN"
     assert "assessment time budget" in by_name["Model Documentation"].explanation
+
+
+def test_conflicting_agent_proposals_are_recorded_without_replacing_objective_results():
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        ModelReply(json.dumps({
+            key: {"status": status, "explanation": "Untrusted claim.", "citations": []}
+            for key, status in {"documentation": "PASS", "licensing": "FAIL", "security": "PASS"}.items()
+        })),
+    ])
+    with repo_transport(objective=True, extra_documents={"README.md": " \n"}) as transport:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    findings = {name: finding for name, _, finding in result.controls}
+    for name, proposed, published in (("Documentation", "PASS", "FAIL"),
+                                       ("Licensing", "FAIL", "PASS"), ("Security", "PASS", "FAIL")):
+        finding = findings[name]
+        assert finding.status == published
+        assert f"Agent proposed {proposed}" in finding.review_note
+        assert f"Rubric retained {published}" in finding.review_note
+        assert finding.explanation in finding.review_note
+        assert "Untrusted claim" not in finding.review_note
+    assert findings["Licensing"].source_url == SNAPSHOT.file_url("LICENSE")
+    assert len(findings["Security"].missing_paths) == 3
+    assert len(model.requests) == 2
+
+
+@pytest.mark.parametrize("scenario", ["heading", "irrelevant", "rate-limit", "timeout", "tool-limit", "round-limit"])
+def test_one_document_review_can_read_remaining_files_without_changing_valid_findings(scenario, monkeypatch):
+    from dataclasses import replace
+
+    import httpx
+
+    from scripts.evaluate_agent import COMMIT, TREE, _fixture_response
+
+    quote = "An encoder-decoder speech recognition model."
+    heading = scenario == "heading"
+    target = "model_documentation" if heading else "ai_transparency"
+    sibling = "ai_transparency" if heading else "model_documentation"
+    target_title = "Model Documentation" if heading else "AI Transparency"
+    sibling_title = "AI Transparency" if heading else "Model Documentation"
+    model_card = "# Model Card" if heading else f"# Model Card\n{quote}"
+    use = "For transcription of interviews."
+    limitation = "Errors increase when speakers overlap."
+    readme = f"# Demo\n{use}\n" + (limitation if heading else "The benchmark viewer rounds scores to two decimal places.")
+    docs = {"README.md": readme, "model-card.md": model_card, "docs/guide.md": "Setup instructions."}
+    def cite(kind, path, excerpt):
+        return {"kind": kind, "evidence_id": f"file:{path}", "quote": excerpt}
+
+    negative = {"status": "FAIL", "explanation": "The criterion lacks evidence.", "citations": []}
+    citations = (
+        [cite("intended_use", "README.md", use), cite("limitation", "README.md", limitation)]
+        if heading else [cite("model_card", "model-card.md", quote)]
+    )
+    positive = {"status": "PASS", "explanation": "The evidence supports it.", "citations": citations}
+    reply = ModelReply(json.dumps({target: negative, sibling: negative}))
+    retry_replies = [call("read_document", {"path": "docs/guide.md"}), reply]
+    if scenario == "timeout":
+        retry_replies = [GatewayError("Gateway timed out.")]
+    if scenario == "tool-limit":
+        monkeypatch.setattr("thndr_compliance.agent.MAX_TOOL_CALLS", 3)
+        retry_replies = retry_replies[:1]
+    if scenario == "round-limit":
+        monkeypatch.setattr("thndr_compliance.agent.MAX_ROUNDS", 2)
+        retry_replies = []
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        ModelReply("", (ToolCall("readme", "read_document", '{"path":"README.md"}'),
+                        ToolCall("card", "read_document", '{"path":"model-card.md"}'))),
+        ModelReply(json.dumps({target: negative, sibling: positive})),
+        *retry_replies,
+    ])
+    snapshot = replace(SNAPSHOT, commit_sha=COMMIT, tree_sha=TREE)
+
+    def respond(request):
+        return _fixture_response(snapshot.repository, docs, "docs/guide.md" if scenario == "rate-limit" else None, request)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        result = run_assessment(GitHubClient(transport), snapshot, model)
+
+    findings = {name: finding for name, _, finding in result.controls}
+    assert result.snapshot == snapshot
+    assert findings[sibling_title].status == "PASS"
+    assert findings[sibling_title].explanation == positive["explanation"]
+    assert findings[target_title].status == ("FAIL" if scenario in ("heading", "irrelevant") else "UNKNOWN")
+    if scenario != "round-limit":
+        prompt = model.requests[3][0][-1].content
+        assert target in prompt and "docs/guide.md" in prompt and snapshot.commit_sha in prompt
+        assert sibling not in prompt
+    if scenario == "timeout":
+        assert "timed out" in findings[target_title].explanation
+    elif scenario == "rate-limit":
+        assert "docs/guide.md" in findings[target_title].explanation
+        assert "rate limit" in findings[target_title].explanation
+    elif scenario == "tool-limit":
+        assert "tool-call limit" in findings[target_title].explanation
+    elif scenario == "round-limit":
+        assert "model-round limit" in findings[target_title].explanation
+        assert len(model.requests) == 3
+    else:
+        assert result.coverage.complete

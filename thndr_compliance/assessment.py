@@ -48,6 +48,7 @@ class Finding:
     retrieval_failed: bool = False
     missing_paths: tuple[str, ...] = ()
     retest: str | None = None
+    review_note: str | None = None
 
 
 def check_readme(

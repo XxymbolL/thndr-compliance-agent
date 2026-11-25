@@ -3,7 +3,7 @@
 - **Repository** [openai/whisper](https://github.com/openai/whisper)
 - **Default branch** main
 - **Assessed commit** [`86098128c0b4f24f0e2aa2994de830614b474227`](https://github.com/openai/whisper/tree/86098128c0b4f24f0e2aa2994de830614b474227)
-- **Assessed at** 2026-11-25T02:07:09+00:00
+- **Assessed at** 2026-11-25T03:03:27+00:00
 
 ## Documentation
 
@@ -33,11 +33,11 @@ A dedicated model card or a clearly identifiable README model card section descr
 
 **Status** `PASS`
 
-The repository has an identifiable model card with substantive information about the model.
+The repository contains an identifiable model card with substantive information about the model.
 
-[Open evidence 1](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L10)
+[Open evidence 1](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L31)
 
-> The Whisper models are trained for speech recognition and translation tasks, capable of transcribing speech audio into the text in the language it is spoken \(ASR\) as well as translated into English \(speech translation\).
+> Sequence-to-sequence ASR \(automatic speech recognition\) and speech translation model
 
 ## AI Transparency
 
@@ -45,7 +45,7 @@ Repository documentation states a specific intended use and at least one concret
 
 **Status** `PASS`
 
-The model card specifies intended users and use, and describes concrete performance limitations.
+The model card states intended users and a concrete limitation.
 
 [Open evidence 1](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L42)
 

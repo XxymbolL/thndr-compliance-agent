@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from time import monotonic
 
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
 from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path
@@ -23,6 +24,7 @@ FACTS = "check_repository_facts"
 MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 24
 EVIDENCE_BUDGET = 48_000
+ASSESSMENT_SECONDS = 120
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
 CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.)[^\s>]+>?")
@@ -332,12 +334,21 @@ class EvidenceTools:
         )
 
 
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and monotonic() >= deadline:
+        raise GatewayError("The assessment time budget expired before model review finished.")
+
+
 def run_tool_loop(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, *, first_tool: str | None = None,
     max_rounds: int = MAX_ROUNDS, on_activity: Callable[[ActivityEvent], None] | None = None,
+    on_stage: Callable[[str], None] | None = None, deadline: float | None = None,
 ) -> str:
     total = 0
     for turn in range(max_rounds + 1):
+        _check_deadline(deadline)
+        if on_stage is not None:
+            on_stage("Waiting for model…")
         reply = model.complete(messages, tools=TOOLS, required_tool=first_tool if turn == 0 else None)
         if turn == 0 and first_tool is not None:
             valid = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == first_tool
@@ -355,7 +366,11 @@ def run_tool_loop(
         if turn == max_rounds or total > MAX_TOOL_CALLS:
             break
         messages.append(reply)
+        _check_deadline(deadline)
+        if on_stage is not None:
+            on_stage("Checking GitHub evidence…")
         for call in reply.tool_calls:
+            _check_deadline(deadline)
             activity_start = len(tools.activity)
             messages.append(tools.dispatch(call))
             if on_activity is not None:
@@ -426,7 +441,8 @@ def _document_finding(
 
 def run_assessment(
     github: GitHubClient, snapshot: RepositorySnapshot, model: ModelClient | None,
-    *, tools: EvidenceTools | None = None,
+    *, tools: EvidenceTools | None = None, on_activity: Callable[[ActivityEvent], None] | None = None,
+    on_stage: Callable[[str], None] | None = None,
 ) -> AssessmentResult:
     tools = tools or EvidenceTools(github, snapshot)
     if tools.snapshot != snapshot:
@@ -437,18 +453,28 @@ def run_assessment(
     error = "The model API is unavailable."
     response = {}
     if model is not None:
+        deadline = monotonic() + ASSESSMENT_SECONDS
         try:
             messages: list[Message] = [
                 PromptMessage("system", ASSESSMENT_PROMPT),
                 PromptMessage("user", f"Assess {snapshot.repository.full_name} at {snapshot.commit_sha}."),
             ]
-            response = parse_model_json(run_tool_loop(model, messages, tools, first_tool=FACTS))
-            _repair_citations(model, messages, response, tools)
+            response = parse_model_json(run_tool_loop(
+                model, messages, tools, first_tool=FACTS, on_activity=on_activity,
+                on_stage=on_stage, deadline=deadline,
+            ))
+            _repair_citations(model, messages, response, tools, deadline=deadline, on_stage=on_stage)
             error = ""
         except GatewayError as failure:
             error = str(failure)
 
+    if error and on_stage is not None:
+        on_stage("Checking objective controls…")
+    fallback_start = len(tools.activity)
     documentation, licensing, security = tools.get_facts(origin="fallback")
+    if on_activity is not None:
+        for event in tools.activity[fallback_start:]:
+            on_activity(event)
     document_controls = tuple(
         (name, criterion, Finding("UNKNOWN", error, remediation="Retry when the model API is available.")
          if error else _document_finding(response.get(key), required, remediation, tools))
@@ -459,7 +485,8 @@ def run_assessment(
 
 
 def _repair_citations(
-    model: ModelClient, messages: list[Message], response: dict, tools: EvidenceTools
+    model: ModelClient, messages: list[Message], response: dict, tools: EvidenceTools,
+    *, deadline: float, on_stage: Callable[[str], None] | None,
 ) -> None:
     invalid = []
     for key, _, _, kinds, remediation in CONTROL_DEFINITIONS:
@@ -475,6 +502,9 @@ def _repair_citations(
         "Return JSON directly without calling more tools.",
     ))
     try:
+        _check_deadline(deadline)
+        if on_stage is not None:
+            on_stage("Waiting for model citation review…")
         reply = model.complete(messages, tools=TOOLS)
     except GatewayError:
         return

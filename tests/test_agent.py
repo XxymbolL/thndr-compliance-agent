@@ -613,3 +613,30 @@ def test_chat_labels_generated_security_explanation_as_a_finding():
     assert (finding.control, finding.status, finding.missing_paths) == ("Security", "FAIL", SECURITY_PATHS)
     assert rejected_quote.status == "unverified"
     assert stale_reference.status == "unverified"
+
+
+def test_assessment_budget_stops_new_work_and_reports_fallback_progress(monkeypatch):
+    elapsed = 0
+
+    class SlowModel(ScriptedModel):
+        def complete(self, messages, **kwargs):
+            nonlocal elapsed
+            elapsed = 121
+            return super().complete(messages, **kwargs)
+
+    monkeypatch.setattr("thndr_compliance.agent.monotonic", lambda: elapsed)
+    model = SlowModel([call("check_repository_facts")])
+    stages = []
+    activity = []
+    with repo_transport(objective=True) as transport:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model,
+                                on_stage=stages.append, on_activity=activity.append)
+
+    assert len(model.requests) == 1
+    assert stages == ["Waiting for model…", "Checking objective controls…"]
+    assert list(result.activity) == activity
+    assert len(activity) == 1 and activity[0].origin == "fallback"
+    by_name = {name: finding for name, _, finding in result.controls}
+    assert by_name["Documentation"].status == "PASS"
+    assert by_name["Model Documentation"].status == "UNKNOWN"
+    assert "assessment time budget" in by_name["Model Documentation"].explanation

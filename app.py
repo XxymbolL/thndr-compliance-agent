@@ -173,17 +173,29 @@ def _assessment_page(repository_url):
         st.title("Assessment", anchor=False, width="content")
         submitted = st.button("Run assessment", type="primary", icon=":material/play_arrow:")
     if submitted or retry:
+        progress = st.status("Retrying assessed commit…" if retry else "Resolving repository commit…", expanded=True)
+
+        def show_stage(stage):
+            progress.update(label=stage)
+
+        def show_activity(event):
+            _tool_activity_row(progress, event)
+
         try:
             repository = parse_repository_url(repository_url)
-            with st.spinner("Assessing repository evidence…"), open_github_client() as github:
+            with open_github_client() as github:
                 tools = _context(github, repository, refresh=not retry)
                 try:
                     with model_client_from_env() as model:
-                        result = run_assessment(github, tools.snapshot, model, tools=tools)
+                        result = run_assessment(github, tools.snapshot, model, tools=tools,
+                                                on_stage=show_stage, on_activity=show_activity)
                 except GatewayError:
-                    result = run_assessment(github, tools.snapshot, None, tools=tools)
+                    result = run_assessment(github, tools.snapshot, None, tools=tools,
+                                            on_stage=show_stage, on_activity=show_activity)
                 st.session_state["assessment_result"] = result
+            progress.update(label="Assessment completed", state="complete", expanded=False)
         except (ValueError, GitHubError) as error:
+            progress.update(label="Assessment could not start", state="error", expanded=False)
             st.error(str(error))
 
     result = st.session_state.get("assessment_result")

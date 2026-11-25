@@ -4,10 +4,10 @@ Assess a public GitHub repository against five AI governance controls and ask qu
 
 ## Run locally
 
-Use Python 3.11 or later. From the repository root:
+Run the setup from the repository root with Python 3.11 or later. The example uses `python3.11`. You can use `python3` if `python3 --version` reports a supported version.
 
 ```sh
-python3 -m venv .venv
+python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
 test -f .env || cp .env.example .env

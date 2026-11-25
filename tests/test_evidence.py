@@ -183,3 +183,21 @@ def test_explicit_rerun_refreshes_discovery_failures_and_read_budget():
     catalog.begin_turn(retry_failed=True)
     assert catalog.read("docs/second.md").text == "Evidence."
     assert catalog.discover().complete
+
+
+def test_bm25_indexes_long_lines_and_preserves_following_source_ranges():
+    from thndr_compliance.github import DocumentEvidence
+    from thndr_compliance.retrieval import CHUNK_CHARS, document_chunks
+
+    document = DocumentEvidence("model-card.md",
+        "intro " * 1200 + "tailword\nAccuracy drops with overlapping speakers.\nReport recognized limitations.")
+    chunks = document_chunks(SNAPSHOT, document)
+    assert len(chunks) >= 3
+    assert len({chunk.evidence_id for chunk in chunks}) == len(chunks)
+    assert all(len(chunk.text) <= CHUNK_CHARS for chunk in chunks)
+    index = BM25Index(SNAPSHOT, (document,))
+    [tail] = index.search("tailword", limit=1)
+    [limitation] = index.search("overlapping speakers", limit=1)
+    assert tail.source_url.endswith("#L1")
+    assert limitation.source_url.endswith("#L2-L3")
+    assert limitation.text.startswith("Accuracy drops with overlapping speakers.")

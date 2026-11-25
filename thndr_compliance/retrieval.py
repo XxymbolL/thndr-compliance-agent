@@ -33,22 +33,38 @@ def document_chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) ->
             continue
         first = next(index for index, line in enumerate(window) if line.strip())
         last = len(window) - next(index for index, line in enumerate(reversed(window)) if line.strip())
-        text = "\n".join(window[first:last])[:CHUNK_CHARS]
-        start_line = offset + first + 1
-        end_line = start_line + text.count("\n")
-        source = snapshot.file_url(document.path, line=start_line)
-        if end_line != start_line:
-            source += f"-L{end_line}"
-        chunks.append(
-            EvidenceChunk(
-                f"{snapshot.commit_sha}:{document.path}:{start_line}-{end_line}",
-                document.path,
-                start_line,
-                end_line,
-                text,
-                source,
-            )
-        )
+        text = "\n".join(window[first:last])
+        line = offset + first + 1
+        start = 0
+        while start < len(text):
+            end = min(start + CHUNK_CHARS, len(text))
+            remainder_line = text.find("\n", start, end) if start and text[start - 1] != "\n" else -1
+            if remainder_line >= start:
+                end = remainder_line + 1
+            elif end < len(text):
+                newline = text.rfind("\n", start, end)
+                if newline >= start:
+                    end = newline + 1
+                else:
+                    # Prefer a word boundary on long lines while still making progress on unbroken text.
+                    boundary = max(text.rfind(" ", start + CHUNK_CHARS // 2, end),
+                                   text.rfind("\t", start + CHUNK_CHARS // 2, end))
+                    if boundary >= 0:
+                        end = boundary + 1
+            span = text[start:end]
+            value = span.strip("\n")
+            if value.strip():
+                start_line = line + len(span) - len(span.lstrip("\n"))
+                end_line = start_line + value.count("\n")
+                source = snapshot.file_url(document.path, line=start_line)
+                if end_line != start_line:
+                    source += f"-L{end_line}"
+                chunks.append(EvidenceChunk(
+                    f"{snapshot.commit_sha}:{document.path}:{start_line}-{end_line}:{start}",
+                    document.path, start_line, end_line, value, source,
+                ))
+            line += span.count("\n")
+            start = end
     return chunks
 
 

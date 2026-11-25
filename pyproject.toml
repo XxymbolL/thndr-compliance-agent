@@ -22,3 +22,6 @@ eval = ["fastembed==0.9.1"]
 
 [tool.setuptools.packages.find]
 include = ["thndr_compliance*"]
+
+[tool.setuptools.package-data]
+thndr_compliance = ["fonts/*.ttf", "fonts/*-OFL.md"]

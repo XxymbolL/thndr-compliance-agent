@@ -49,6 +49,12 @@ def test_pdf_preserves_the_report_snapshot_and_links_across_pages():
     assert "Summary" in first
     assert "3 PASS" in first and "1 FAIL" in first and "1 UNKNOWN" in first
     assert "Scope and methodology" in first
+    assert first.index("What needs attention") < first.index("Add SECURITY.md")
+    assert first.index("Add SECURITY.md") < first.index("Could not read docs/restricted.md.")
+    assert first.index("Retry at this commit.") < first.index("Control results")
+    second = reader.pages[1].extract_text()
+    assert "Findings" in second
+    assert second.index("Criterion") < second.index("Decision") < second.index("README.md")
     assert snapshot.commit_sha in first and snapshot.commit_sha in markdown
     assert "2026-01-02T03:04:00+00:00" in first and "2026-01-02T03:04:00+00:00" in markdown
     for name, criterion, finding in assessment.controls:
@@ -71,3 +77,24 @@ def test_pdf_preserves_the_report_snapshot_and_links_across_pages():
                 f"https://github.com/{snapshot.repository.full_name}/tree/{snapshot.commit_sha}"}
     assert links == expected
     assert all(link in markdown for link in expected)
+
+
+def test_pdf_groups_unknowns_only_when_both_blocker_and_action_match():
+    snapshot = RepositorySnapshot(Repository("example", "research"), "main", "a" * 40)
+    timeout = "The model API timed out."
+    rate_limit = "GitHub API rate limit reached."
+    retry = "Retry the assessment."
+    assessment = AssessmentResult(snapshot, (
+        ("Documentation", "README", Finding("UNKNOWN", timeout, remediation=retry)),
+        ("Licensing", "Approved license", Finding("UNKNOWN", rate_limit, remediation=retry)),
+        ("Model Documentation", "Model card", Finding("UNKNOWN", timeout, remediation=retry)),
+        ("AI Transparency", "Transparency", Finding("UNKNOWN", timeout, remediation="Verify the citation.")),
+        ("Security", "Reporting policy", Finding("PASS", "A policy exists.")),
+    ), ())
+    reader = PdfReader(BytesIO(render_pdf(assessment)))
+    first = " ".join(reader.pages[0].extract_text().split())
+    assert "Documentation and Model Documentation" in first
+    assert first.count(timeout) == 2
+    assert first.count(rate_limit) == 1
+    assert first.count(retry) == 2
+    assert first.count("Verify the citation.") == 1

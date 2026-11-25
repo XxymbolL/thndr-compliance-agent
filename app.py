@@ -176,7 +176,7 @@ def _assessment_page(repository_url):
         progress = st.status("Retrying assessed commit…" if retry else "Resolving repository commit…", expanded=True)
 
         def show_stage(stage):
-            progress.update(label=stage)
+            progress.update(label=stage, expanded=True)
 
         def show_activity(event):
             _tool_activity_row(progress, event)

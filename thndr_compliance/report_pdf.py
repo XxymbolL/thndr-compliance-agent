@@ -233,8 +233,9 @@ def _coverage(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
     if not sections:
         story.append(Paragraph("No candidate documents were found.", styles["small"]))
     for label, items in sections:
-        if len(items) == 1:
-            story.append(Paragraph(f"<b>{_text(label)}</b>&nbsp;&nbsp; {_text(items[0])}", styles["small"]))
+        if len(items) <= 2:
+            details = " · ".join(items)
+            story.append(Paragraph(f"<b>{_text(label)}</b>&nbsp;&nbsp; {_text(details)}", styles["small"]))
         else:
             story.append(Paragraph(_text(label), styles["label"]))
             story.extend(Paragraph(_text(item), styles["small"]) for item in items)

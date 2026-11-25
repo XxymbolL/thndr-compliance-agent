@@ -21,7 +21,8 @@ use unverified. Do not infer absence from ranked search. Return one JSON object 
 least one reference object. To explain a control's decision, use the top-level finding or fact
 evidence_id alone and identify it as a finding. For verbatim evidence attached to a finding, use
 the nested evidence_id. For a searched or read document, give the evidence_id and an exact short quote.
-Refer to the source ID, not a URL of your own. Keep your answer concise and supported by the evidence."""
+Use evidence IDs only in the citations array. Name the documents in the answer using readable titles
+or filenames. Keep your answer concise and supported by the evidence."""
 
 
 @dataclass(frozen=True)

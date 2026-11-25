@@ -98,3 +98,12 @@ def test_pdf_groups_unknowns_only_when_both_blocker_and_action_match():
     assert first.count(rate_limit) == 1
     assert first.count(retry) == 2
     assert first.count("Verify the citation.") == 1
+
+
+def test_short_coverage_groups_keep_both_paths_on_one_row():
+    snapshot = RepositorySnapshot(Repository("example", "research"), "main", "a" * 40)
+    coverage = ReviewCoverage(("README.md", "model-card.md"), (), (), (), ())
+    result = AssessmentResult(snapshot, (), (), coverage=coverage)
+
+    page = PdfReader(BytesIO(render_pdf(result))).pages[-1]
+    assert "Reviewed in full README.md · model-card.md" in " ".join(page.extract_text().split())

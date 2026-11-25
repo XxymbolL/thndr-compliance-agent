@@ -76,3 +76,24 @@ To reproduce the optional comparison, install the evaluation extra and run the s
 python -m pip install -e '.[eval]'
 python -m scripts.evaluate_retrieval
 ```
+
+## Agent decision evaluation
+
+Configure the model and run the command from the repository root. [Local setup](#run-locally)
+
+```sh
+python -m scripts.evaluate_agent
+```
+
+The command runs the production assessment and chat workflows with the configured model and mock GitHub responses at a fixed commit. It checks all five assessment statuses, the coverage behind negative or blocked findings, and whether citations quote the labeled evidence at that commit. Chat checks cover a factual answer before assessment and a certification request outside the rubric. A mismatch or gateway failure exits with status 1. The offline pytest suite checks the runner with scripted model responses. [Labeled cases](tests/fixtures/agent.json)
+
+One live run through OmniRoute with the configured model ID `mac` passed **6 of 6 cases**. All 20 assessment statuses matched the labels, and all required citations matched the pinned fixture evidence.
+
+| Case | Observed result |
+| --- | --- |
+| Dedicated model card | Model Documentation and AI Transparency both `PASS` with verified evidence. |
+| README model card with a vague limitation | Model Documentation `PASS` with a README citation. AI Transparency `FAIL` after full review. |
+| Bare model card heading | Model Documentation and AI Transparency both `FAIL` after full review. |
+| Rate-limited model card | Model Documentation `UNKNOWN`, with the blocked file recorded. AI Transparency `PASS` with README citations. |
+| Factual question before assessment | `answer` identified overlapping speakers and cited the model card at the pinned commit. |
+| Certification outside the rubric | `out_of_scope`. |

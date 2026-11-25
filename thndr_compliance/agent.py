@@ -66,6 +66,8 @@ and security. Each value is an object with status (PASS, FAIL, or UNKNOWN), expl
 and citations (an array of objects with evidence_id, quote, and kind). Use exact nonempty substrings
 from tool results and give an appropriate kind: model_card, intended_use, or limitation.
 Copy short verbatim excerpts under 200 characters, preserving their whitespace and punctuation.
+For a FAIL after full review, use an empty citations array unless a quote actually establishes one
+part of the control. Do not cite a bare heading, link, or vague claim as evidence of a missing criterion.
 Use no more than one citation per required kind for PASS. Do not invent facts or URLs."""
 
 

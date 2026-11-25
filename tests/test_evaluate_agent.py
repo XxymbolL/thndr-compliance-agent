@@ -105,3 +105,33 @@ def test_cli_exits_with_failure_when_gateway_is_unavailable(monkeypatch, capsys,
     assert "Gateway unavailable." in output.err
     if during_request:
         assert "0/8 cases passed" in output.out
+
+
+def test_eval_rejects_a_transparency_pass_supported_by_an_irrelevant_authentic_quote(capsys):
+    cases = json.loads(evaluate_agent.FIXTURE.read_text())["assessments"]
+    case = next(case for case in cases if case["name"] == "irrelevant-authentic-limitation")
+
+    def cite(kind, quote):
+        return {"kind": kind, "evidence_id": "file:model-card.md", "quote": quote}
+
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        call("read_document", {"path": "README.md"}),
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({
+            "model_documentation": {
+                "status": "PASS", "explanation": "The card describes the model.",
+                "citations": [cite("model_card", "An encoder-decoder speech recognition model.")],
+            },
+            "ai_transparency": {
+                "status": "PASS", "explanation": "Both claims are documented.",
+                "citations": [
+                    cite("intended_use", "For offline transcription of interview recordings."),
+                    cite("limitation", "The benchmark viewer rounds scores to two decimal places."),
+                ],
+            },
+        })),
+    ])
+
+    assert not evaluate_agent._evaluate_case(case, case, model)
+    assert "MISMATCH AI Transparency | expected FAIL, got PASS | citations: valid" in capsys.readouterr().out

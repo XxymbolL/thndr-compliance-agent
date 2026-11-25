@@ -10,6 +10,22 @@ from thndr_compliance.llm import GatewayError, model_client_from_env
 from thndr_compliance.report import render_markdown
 
 
+TOOL_LABELS = {
+    "check_repository_facts": "Check repository facts",
+    "list_candidate_documents": "List evidence files",
+    "read_document": "Read document",
+    "search_repository_evidence": "Search repository evidence",
+    "unrecognized tool": "Unrecognized tool",
+}
+OUTCOME_LABELS = {
+    "ok": "Completed",
+    "cached": "Cached",
+    "incomplete": "Incomplete",
+    "unavailable": "Unavailable",
+    "rejected": "Rejected",
+}
+
+
 def _context(github, repository, *, refresh=False):
     tools = st.session_state.get("review_tools")
     if tools is not None and not refresh:
@@ -150,22 +166,22 @@ def _assessment_page(repository_url):
                        else "Enter a public GitHub repository to get started.")
 
 
-def _submit_question(repository_url, question):
+def _submit_question(repository_url, question, *, on_activity):
     repository = parse_repository_url(repository_url)
-    with st.spinner("Checking repository evidence…"), open_github_client() as github:
+    with open_github_client() as github:
         tools = _context(github, repository)
         history = st.session_state.get("chat_history", ())
+        activity_start = len(tools.activity)
         try:
             with model_client_from_env() as model:
                 answer = ask(
                     model, tools, question,
-                    report=st.session_state.get("assessment_result"), history=history,
+                    report=st.session_state.get("assessment_result"), history=history, on_activity=on_activity,
                 )
         except GatewayError as error:
             answer = ChatAnswer("unverified", str(error))
-        st.session_state["chat_history"] = (
-            *history[-19:], ChatTurn(question, answer.text, answer.citations)
-        )
+        activity = tuple(tools.activity[activity_start:])
+        st.session_state["chat_history"] = (*history[-19:], ChatTurn(question, answer.text, answer.citations, activity))
 
 
 def _chat_context(repository_url):
@@ -190,10 +206,30 @@ def _chat_context(repository_url):
     return history
 
 
-def _chat_message(turn, index):
+def _chat_question(question, index):
     with st.container(key=f"chat_user_{index}"), st.chat_message("user", avatar=":material/person:"):
-        st.html(f'<p id="question-{index}" tabindex="-1" class="th-user-copy">{escape(turn.question)}</p>')
+        st.html(f'<p id="question-{index}" tabindex="-1" class="th-user-copy">{escape(question)}</p>')
+
+
+def _tool_activity_row(container, event):
+    action = TOOL_LABELS.get(event.tool, "Unrecognized tool")
+    outcome = OUTCOME_LABELS.get(event.outcome, "Unknown")
+    container.html(
+        '<div class="th-tool-event">'
+        f'<strong>{action}</strong>'
+        f'<span class="th-tool-scope">{escape(event.scope)}</span>'
+        f'<span class="th-tool-outcome">{outcome}</span>'
+        '</div>'
+    )
+
+
+def _chat_message(turn, index):
+    _chat_question(turn.question, index)
     with st.chat_message("assistant", avatar=":material/chat:"):
+        if turn.activity:
+            panel = st.expander(f"Tool activity · {len(turn.activity)}")
+            for event in turn.activity:
+                _tool_activity_row(panel, event)
         st.text(turn.answer)
         if turn.citations:
             with st.expander(f"Sources · {len(turn.citations)}", expanded=True):
@@ -218,27 +254,36 @@ def _chat_page(repository_url):
         st.header("Conversation", anchor=False)
         question = None
         with st.container(height=420, border=False, key="chat_transcript"):
-            if history:
-                for index, turn in enumerate(history):
-                    _chat_message(turn, index)
-            else:
-                st.caption("Ask about repository evidence or follow up on an assessment.")
-                if not ready:
-                    st.write("Enter a public GitHub repository to start.")
-                else:
-                    starters = (
-                        "What limitations are documented?",
-                        "Which license does this repository use?",
-                    )
-                    for starter in starters:
-                        if st.button(starter, icon=":material/arrow_outward:"):
-                            question = starter
+            for index, turn in enumerate(history):
+                _chat_message(turn, index)
+            if not history:
+                intro = st.empty()
+                with intro.container():
+                    st.caption("Ask about repository evidence or follow up on an assessment.")
+                    if not ready:
+                        st.write("Enter a public GitHub repository to start.")
+                    else:
+                        starters = (
+                            "What limitations are documented?",
+                            "Which license does this repository use?",
+                        )
+                        for starter in starters:
+                            if st.button(starter, icon=":material/arrow_outward:"):
+                                question = starter
+            pending = st.empty()
 
         question = st.chat_input("Ask about this repository", max_chars=2000, disabled=not ready) or question
         if question:
+            if not history:
+                intro.empty()
+            with pending.container():
+                _chat_question(question, len(history))
+                with st.chat_message("assistant", avatar=":material/chat:"):
+                    progress = st.status("Checking repository evidence…", expanded=True)
             try:
-                _submit_question(repository_url, question)
+                _submit_question(repository_url, question, on_activity=lambda event: _tool_activity_row(progress, event))
             except (ValueError, GitHubError) as error:
+                pending.empty()
                 st.error(str(error))
             else:
                 st.rerun()

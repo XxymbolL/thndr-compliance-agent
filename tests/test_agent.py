@@ -221,12 +221,14 @@ def test_chat_withholds_unverified_answers_and_limits_external_compliance_verdic
     assert "five repository controls" in answer.text
 
 
-def test_streamlit_switching_repositories_clears_previous_chat(monkeypatch):
+def test_streamlit_keeps_tool_activity_with_its_turn_and_repository(monkeypatch):
     from contextlib import contextmanager
     from pathlib import Path
 
     import httpx
     from streamlit.testing.v1 import AppTest
+
+    from thndr_compliance.agent import ActivityEvent
 
     def respond(request):
         segments = request.url.path.split("/")
@@ -242,7 +244,13 @@ def test_streamlit_switching_repositories_clears_previous_chat(monkeypatch):
         with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
             yield GitHubClient(transport)
 
-    model = ScriptedModel([ModelReply('{"status":"out_of_scope"}')] * 2)
+    rejected_read = call("read_document", {"path": ["private-argument.md"]})
+    out_of_scope = ModelReply('{"status":"out_of_scope"}')
+    model = ScriptedModel([
+        rejected_read, GatewayError("Gateway unavailable after retrieval."),
+        out_of_scope,
+        rejected_read, out_of_scope,
+    ])
 
     @contextmanager
     def fake_model():
@@ -253,19 +261,36 @@ def test_streamlit_switching_repositories_clears_previous_chat(monkeypatch):
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
     app.radio(key="workspace_page").set_value("Chat").run()
     app.text_input[0].set_value("https://github.com/example/research").run()
+    app.chat_input[0].set_value("Read the first repository.").run()
+    first = app.session_state["chat_history"][0]
+    assert first.answer == "Gateway unavailable after retrieval."
+    assert first.activity == (ActivityEvent("read_document", "repository", "rejected"),)
+    assert [panel.label for panel in app.get("expander")] == ["Tool activity · 1"]
+    activity_row, = [html.proto.body for html in app.get("html") if 'class="th-tool-event"' in html.proto.body]
+    assert "Rejected" in activity_row and "repository" in activity_row
+    assert "private-argument.md" not in activity_row
+
     app.chat_input[0].set_value("Certify the first repository.").run()
-    assert app.session_state["chat_history"][0].question == "Certify the first repository."
+    earlier, later = app.session_state["chat_history"]
+    assert earlier == first
+    assert later.activity == ()
+    assert [panel.label for panel in app.get("expander")] == ["Tool activity · 1"]
+
     app.text_input[0].set_value("https://github.com/example/other").run()
     assert not app.get("chat_message")
+    assert not app.get("expander")
     app.chat_input[0].set_value("Certify the second repository.").run()
 
     assert not app.exception
     history = app.session_state["chat_history"]
     assert [entry.question for entry in history] == ["Certify the second repository."]
     assert app.session_state["review_tools"].snapshot.commit_sha == "b" * 40
-    assert all(message.content != "Certify the first repository." for message in model.requests[1][0])
+    assert all(message.content != "Certify the first repository." for message in model.requests[-1][0])
+    assert [panel.label for panel in app.get("expander")] == ["Tool activity · 1"]
     next(button for button in app.button if button.label == "New chat").click().run()
     assert not app.session_state["chat_history"]
+    assert not app.get("expander")
+    assert app.session_state["review_tools"].activity == list(history[0].activity)
     assert app.session_state["review_tools"].snapshot.commit_sha == "b" * 40
 
 
@@ -428,6 +453,7 @@ def test_streamlit_retry_keeps_the_saved_commit_when_the_branch_advances(monkeyp
 
     from streamlit.testing.v1 import AppTest
 
+    from thndr_compliance.agent import ActivityEvent
     from thndr_compliance.chat import ChatTurn
     from thndr_compliance.github import DocumentEvidence, LicenseEvidence
 
@@ -466,13 +492,16 @@ def test_streamlit_retry_keeps_the_saved_commit_when_the_branch_advances(monkeyp
     app.button[0].click().run()
     assert not app.exception
     assert app.session_state["assessment_result"].snapshot == SNAPSHOT
-    app.session_state["chat_history"] = (ChatTurn("Earlier question", "Earlier answer"),)
+    earlier = ChatTurn("Earlier question", "Earlier answer", activity=(
+        ActivityEvent("check_repository_facts", "README, license, security policy", "ok"),
+    ))
+    app.session_state["chat_history"] = (earlier,)
     github.head = replace(SNAPSHOT, commit_sha="c" * 40)
     next(button for button in app.button if button.label == "Retry at this commit").click().run()
     assert not app.exception
     assert github.resolutions == 1
     assert app.session_state["assessment_result"].snapshot == SNAPSHOT
-    assert app.session_state["chat_history"][0].question == "Earlier question"
+    assert app.session_state["chat_history"] == (earlier,)
 
     app.button[0].click().run()
     assert not app.exception

@@ -107,6 +107,7 @@
 .st-key-finding_inspector h2 { font-size: 1.125rem; }
 .st-key-assessment_overview { padding-block: 0.125rem; }
 [data-testid="stLayoutWrapper"]:is(:has(> .st-key-assessment_totals), :has(> .st-key-assessment_actions)) {
+    flex: 0 1 auto;
     width: fit-content;
     max-width: 100%;
 }

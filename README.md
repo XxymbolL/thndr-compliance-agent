@@ -44,6 +44,8 @@ Enter `https://github.com/openai/whisper` at the top of the workspace and select
 
 If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. Both report formats preserve the commit, findings, and evidence coverage from the run that produced them.
 
+When the agent's proposed status conflicts with an objective check, the finding and both exports show an **Agent review** note with the proposed status and the rubric's reason for retaining the published one.
+
 Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** to see the retrieval steps and **Sources** to inspect the verbatim excerpts. A follow-up such as “Why did Security fail?” can cite **Assessment findings**, which shows the status, explanation, and checked paths. Chat uses the active repository and commit, along with findings and recent messages from that session. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval for the current commit.
 
 ## Whisper demo
@@ -102,9 +104,16 @@ python -m scripts.evaluate_agent
 
 The command runs the production assessment and chat workflows with the configured model and mock GitHub responses at a fixed commit. It checks all five assessment statuses, the coverage behind negative or blocked findings, and whether citations quote the labeled evidence at that commit. Chat checks cover a factual answer before assessment and a certification request outside the rubric. A mismatch or gateway failure exits with status 1. The offline pytest suite checks the runner with scripted model responses. [Labeled cases](tests/fixtures/agent.json)
 
-One live run through OmniRoute with the configured model ID `mac` passed **8 of 8 cases**. The table shows that baseline. A repeat returned `UNKNOWN` for two expected negative findings, on the bare-heading and irrelevant-limitation cases. The latest rerun after tightening the review prompt stopped on a gateway timeout during the first case.
+The baseline below passed **8 of 8 cases** through OmniRoute with model ID `mac`. A repeat returned `UNKNOWN` for two expected negative findings, on the bare-heading and irrelevant-limitation cases.
 
-| Case | Observed result |
+Two live runs of the five-control review on 2026-11-25 used the same OmniRoute configuration. Both exited with status 1 and reported **0 of 8 cases passed** after the gateway returned a connection or timeout error.
+
+| Cases | Outcome in both five-control review runs |
+| --- | --- |
+| `complete-model-card` | Documentation and Licensing `PASS`, Security `FAIL`. Both document controls returned `UNKNOWN` because the gateway did not return a judgment. |
+| `readme-model-card`, `bare-model-card-heading`, `link-only-model-card`, `irrelevant-authentic-limitation`, `rate-limited-model-card`, `question-before-assessment`, `certification-outside-rubric` | Skipped after the first gateway error. |
+
+| Case | Baseline result |
 | --- | --- |
 | Dedicated model card | Model Documentation and AI Transparency both `PASS` with verified evidence. |
 | README model card with a vague limitation | Model Documentation `PASS` with a README citation. AI Transparency `FAIL` after full review. |

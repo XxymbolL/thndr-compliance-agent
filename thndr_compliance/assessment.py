@@ -33,6 +33,7 @@ Evidence = TypeVar("Evidence")
 class Citation:
     source_url: str
     quote: str
+    kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,8 @@ class Finding:
     remediation: str | None = None
     citations: tuple[Citation, ...] = ()
     retrieval_failed: bool = False
+    missing_paths: tuple[str, ...] = ()
+    retest: str | None = None
 
 
 def check_readme(
@@ -83,7 +86,7 @@ def _check(
         return Finding(
             "UNKNOWN",
             str(error),
-            remediation="Resolve the evidence retrieval issue and run the check again.",
+            remediation="Resolve the evidence retrieval issue and retry at this commit.",
             retrieval_failed=True,
         )
     return assess(snapshot, evidence)
@@ -148,6 +151,8 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             "FAIL",
             f"No repository security policy was found in {locations}.",
             remediation="Add SECURITY.md with instructions for reporting vulnerabilities.",
+            missing_paths=SECURITY_PATHS,
+            retest="Re-run the assessment at the commit that adds the policy.",
         )
     for number, line in enumerate(evidence.text.split("\n"), start=1):
         text = line.strip()

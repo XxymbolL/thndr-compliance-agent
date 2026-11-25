@@ -7,7 +7,7 @@ from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.chat import ChatAnswer, ChatTurn, ask
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
 from thndr_compliance.llm import GatewayError, model_client_from_env
-from thndr_compliance.report import render_markdown
+from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
 
 
 TOOL_LABELS = {
@@ -60,8 +60,7 @@ def _matches_selection(repository_url):
 
 def _assessment_overview(result):
     snapshot = result.snapshot
-    counts = {status: sum(finding.status == status for _, _, finding in result.controls)
-              for status in ("PASS", "FAIL", "UNKNOWN")}
+    counts = status_counts(result)
     chips = "".join(
         f'<span class="th-status-chip th-status-{status.lower()}">{count} {status}</span>'
         for status, count in counts.items()
@@ -91,8 +90,13 @@ def _render_finding(name, criterion, finding):
     st.caption(criterion)
     alert = {"PASS": st.success, "FAIL": st.error, "UNKNOWN": st.warning}[finding.status]
     alert(f"{finding.status} — {finding.explanation}")
+    if finding.missing_paths:
+        st.markdown("**Paths checked at the assessed commit**")
+        st.text("\n".join(f"{path} — Not found" for path in finding.missing_paths))
     if finding.citations:
         for number, citation in enumerate(finding.citations, 1):
+            if citation.kind:
+                st.caption(citation_label(citation, number))
             st.text(citation.quote)
             st.link_button(f"Open {name.lower()} evidence {number}", citation.source_url)
     elif finding.source_url:
@@ -102,10 +106,13 @@ def _render_finding(name, criterion, finding):
     if finding.remediation:
         st.markdown("**Remediation**")
         st.write(finding.remediation)
+    if finding.retest:
+        st.markdown("**Retest**")
+        st.write(finding.retest)
 
 
 def _render_coverage(coverage):
-    st.caption("Applies to Model Documentation and AI Transparency on this assessment run.")
+    st.caption(COVERAGE_DESCRIPTION)
     sections = coverage.sections()
     if not sections:
         st.text("No candidate documents were found.")

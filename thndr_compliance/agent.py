@@ -224,17 +224,19 @@ class EvidenceTools:
         key, quote = value.get("evidence_id"), value.get("quote")
         if not isinstance(key, str):
             return None
+        kind = value.get("kind")
         saved = self._finding_sources.get(key)
-        if saved is not None and value.get("kind") not in ("model_card", "intended_use", "limitation"):
+        if saved is not None and kind not in ("model_card", "intended_use", "limitation"):
             if quote is None:
                 return saved
-            return Citation(saved.source_url, quote) if isinstance(quote, str) and quote.strip() and quote in saved.quote else None
+            return (Citation(saved.source_url, quote, saved.kind)
+                    if isinstance(quote, str) and quote.strip() and quote in saved.quote else None)
         if not isinstance(quote, str) or not quote.strip() or len(quote) > 800:
             return None
         source = self._seen.get(key)
         if source is None or (offset := source.text.find(quote)) < 0:
             return None
-        if value.get("kind") == "model_card":
+        if kind == "model_card":
             identifiable = is_model_card_path(source.path) or CARD_HEADING.search(source.text)
             if not identifiable or all(line.lstrip().startswith("#") for line in quote.splitlines() if line.strip()):
                 return None
@@ -243,7 +245,7 @@ class EvidenceTools:
         permalink = self.snapshot.file_url(source.path, line=line)
         if end != line:
             permalink += f"-L{end}"
-        return Citation(permalink, quote)
+        return Citation(permalink, quote, kind if kind in ("model_card", "intended_use", "limitation") else None)
 
     def review_coverage(self) -> ReviewCoverage:
         coverage = self.catalog.coverage()
@@ -306,6 +308,16 @@ def parse_model_json(text: str) -> dict:
     return result if isinstance(result, dict) else {}
 
 
+def _document_gap(required: set[str], cited_kinds: set[str | None]) -> str:
+    if required == {"model_card"}:
+        return "Full review did not establish an identifiable model card with substantive model information."
+    if cited_kinds & required == {"intended_use"}:
+        return "The review cited the intended use. A concrete limitation is still needed to meet the criterion."
+    if cited_kinds & required == {"limitation"}:
+        return "The review cited a concrete limitation. A specific intended use is still needed to meet the criterion."
+    return "Full review did not establish both a specific intended use and a concrete limitation."
+
+
 def _document_finding(
     judgment: object, required: set[str], remediation: str, tools: EvidenceTools
 ) -> Finding:
@@ -323,15 +335,13 @@ def _document_finding(
         raw_citations = []
     citations = [tools.citation(value) for value in raw_citations]
     valid = all(citation is not None for citation in citations)
-    kinds = {value.get("kind") for value in raw_citations
-             if isinstance(value, dict) and isinstance(value.get("kind"), str)}
+    verified = tuple(citation for citation in citations if citation is not None) if valid else ()
+    kinds = {citation.kind for citation in verified}
     explanation = judgment.get("explanation")
     if status == "PASS" and valid and required <= kinds and isinstance(explanation, str) and explanation.strip():
-        verified = tuple(citation for citation in citations if citation is not None)
         return Finding("PASS", explanation.strip()[:500], verified[0].source_url, verified[0].quote, citations=verified)
     if status == "FAIL":
-        verified = tuple(citation for citation in citations if citation is not None) if valid else ()
-        return Finding("FAIL", "The reviewed repository documents did not satisfy this control.",
+        return Finding("FAIL", _document_gap(required, kinds),
                        remediation=remediation, citations=verified)
     reason = "The model's citations did not verify the required evidence." if status == "PASS" else (
         "The available evidence did not support a verified judgment."

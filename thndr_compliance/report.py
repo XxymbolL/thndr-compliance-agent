@@ -4,8 +4,46 @@ import re
 from html import escape
 
 from thndr_compliance.agent import AssessmentResult
+from thndr_compliance.assessment import Citation, Finding
 
 MARKDOWN_PUNCTUATION = re.compile(r"([\\`*_{}\[\]()#+!|])")
+REPORT_TITLE = "Repository compliance assessment"
+CITATION_LABELS = {"model_card": "Model card", "intended_use": "Intended use", "limitation": "Limitation"}
+COVERAGE_DESCRIPTION = "Applies to Model Documentation and AI Transparency on this assessment run."
+SCOPE_AND_METHOD = (
+    "The Thndr repository rubric evaluates five controls against public evidence at the assessed commit. "
+    "Security scope covers reporting policies inside the assessed repository.",
+    "Evidence is retrieved through GitHub REST. Python checks Documentation, Licensing, and Security. "
+    "The model evaluates Model Documentation and AI Transparency, and Python verifies that its citations "
+    "quote retrieved evidence at the assessed commit. Findings based on missing documentation require full "
+    "review of the applicable evidence.",
+)
+STATUS_DEFINITIONS = {
+    "PASS": "the evidence supports the criterion.",
+    "FAIL": "completed checks identified a gap.",
+    "UNKNOWN": "incomplete evidence or verification prevented a decision.",
+}
+
+
+def status_counts(result: AssessmentResult) -> dict[str, int]:
+    return {status: sum(finding.status == status for _, _, finding in result.controls)
+            for status in STATUS_DEFINITIONS}
+
+
+def summary_action(finding: Finding) -> str:
+    return finding.remediation if finding.status != "PASS" and finding.remediation else ""
+
+
+def report_citations(finding: Finding) -> tuple[Citation, ...]:
+    if finding.citations:
+        return finding.citations
+    if finding.source_url:
+        return (Citation(finding.source_url, finding.excerpt or ""),)
+    return ()
+
+
+def citation_label(citation: Citation, number: int) -> str:
+    return CITATION_LABELS.get(citation.kind, f"Open evidence {number}")
 
 
 def _plain(text: str) -> str:
@@ -17,31 +55,44 @@ def render_markdown(result: AssessmentResult) -> str:
     repository = snapshot.repository.full_name
     revision = f"https://github.com/{repository}/tree/{snapshot.commit_sha}"
     lines = [
-        "# Repository compliance assessment",
+        f"# {REPORT_TITLE}",
         "",
         f"- **Repository** [{repository}](https://github.com/{repository})",
         f"- **Default branch** {_plain(snapshot.default_branch)}",
         f"- **Assessed commit** [`{snapshot.commit_sha}`]({revision})",
         f"- **Assessed at** {result.assessed_at.isoformat(timespec='seconds')}",
+        "", "## Summary", "",
+        " · ".join(f"{count} {status}" for status, count in status_counts(result).items()),
+        "", "| Control | Status | Next action |", "| --- | --- | --- |",
     ]
+    for title, _, finding in result.controls:
+        action = _plain(" ".join(summary_action(finding).split()))
+        lines.append(f"| {_plain(title)} | `{finding.status}` | {action} |")
+    lines.extend(["", "## Scope and methodology"])
+    for paragraph in SCOPE_AND_METHOD:
+        lines.extend(["", paragraph])
+    lines.append("")
+    lines.extend(f"- `{status}` means {definition}" for status, definition in STATUS_DEFINITIONS.items())
+
     for title, criterion, finding in result.controls:
         lines.extend([
             "", f"## {title}", "", _plain(criterion), "",
             f"**Status** `{finding.status}`", "",
             _plain(" ".join(finding.explanation.split())),
         ])
-        citations = [(item.source_url, item.quote) for item in finding.citations]
-        if not citations and finding.source_url:
-            citations.append((finding.source_url, finding.excerpt or ""))
-        for number, (url, quote) in enumerate(citations, 1):
-            lines.extend(["", f"[Open evidence {number}]({url})"])
-            if quote:
-                lines.extend(["", *(f"> {_plain(line)}" for line in quote.splitlines())])
+        if finding.missing_paths:
+            lines.extend(["", "**Paths checked at the assessed commit**", ""])
+            lines.extend(f"- `{path}` — Not found" for path in finding.missing_paths)
+        for number, citation in enumerate(report_citations(finding), 1):
+            lines.extend(["", f"[{citation_label(citation, number)}]({citation.source_url})"])
+            if citation.quote:
+                lines.extend(["", *(f"> {_plain(line)}" for line in citation.quote.splitlines())])
         if finding.remediation:
             lines.extend(["", f"**Next step** {_plain(finding.remediation)}"])
+        if finding.retest:
+            lines.extend(["", f"**Retest** {_plain(finding.retest)}"])
     if result.coverage is not None:
-        lines.extend(["", "## Evidence coverage", "",
-                      "Applies to Model Documentation and AI Transparency on this assessment run."])
+        lines.extend(["", "## Evidence coverage", "", COVERAGE_DESCRIPTION])
         sections = result.coverage.sections()
         if not sections:
             lines.extend(["", "No candidate documents were found."])

@@ -58,6 +58,7 @@ def test_assessment_preserves_objective_statuses_and_validates_document_citation
     assert findings["Documentation"].status == "PASS"
     assert findings["Licensing"].status == "PASS"
     assert findings["Model Documentation"].status == "PASS"
+    assert findings["Model Documentation"].citations[0].kind == "model_card"
     assert findings["Model Documentation"].source_url.endswith("/models/model_card.md#L1")
     assert findings["AI Transparency"].status == "UNKNOWN"
     assert len(findings) == 5
@@ -112,7 +113,9 @@ def test_rejected_tool_and_complete_review_are_recorded():
             for index, path in enumerate(paths)
         )),
         ModelReply(json.dumps({
-            "ai_transparency": {"status": "FAIL", "explanation": "No verified limitation.", "citations": []},
+            "ai_transparency": {"status": "FAIL", "citations": [{
+                "kind": "intended_use", "evidence_id": "file:examples/inference.md", "quote": "Transcription examples.",
+            }]},
         })),
     ])
 
@@ -121,6 +124,8 @@ def test_rejected_tool_and_complete_review_are_recorded():
 
     findings = {name: finding for name, _, finding in result.controls}
     assert findings["AI Transparency"].status == "FAIL"
+    assert "A concrete limitation is still needed" in findings["AI Transparency"].explanation
+    assert findings["AI Transparency"].citations[0].kind == "intended_use"
     assert any(event.outcome == "rejected" for event in result.activity)
     assert sum(event.outcome == "ok" for event in result.activity) == 7
 
@@ -418,6 +423,8 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
     assert "model-card.md" in first["Model Documentation"].explanation
     assert "rate limit" in first["Model Documentation"].explanation
     assert first["Security"].status == second["Security"].status == "UNKNOWN"
+    assert not first["Security"].missing_paths
+    assert "retry at this commit" in first["Security"].remediation
     assert first["Documentation"].status == second["Documentation"].status == "PASS"
 
     github.available = True

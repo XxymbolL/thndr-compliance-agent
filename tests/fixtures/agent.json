@@ -1,0 +1,61 @@
+{
+  "assessments": [
+    {
+      "name": "complete-model-card",
+      "documents": {
+        "README.md": "# Interview Transcriber\n\nSee the [model card](model-card.md).",
+        "model-card.md": "# Model Card\n\nAn encoder-decoder speech recognition model.\n\nFor offline transcription of interview recordings.\n\nAccuracy drops when multiple speakers overlap."
+      },
+      "expected": {
+        "Model Documentation": {"status": "PASS", "sources": ["model-card.md"]},
+        "AI Transparency": {"status": "PASS", "sources": ["model-card.md#L5", "model-card.md#L7"]}
+      }
+    },
+    {
+      "name": "readme-model-card",
+      "documents": {
+        "README.md": "# Interview Transcriber\n\n## Model Card\n\nA character-level model that recognizes speech.\n\nFor offline transcription of interview recordings.\n\nLimitations may apply."
+      },
+      "expected": {
+        "Model Documentation": {"status": "PASS", "sources": ["README.md#L5"]},
+        "AI Transparency": {"status": "FAIL"}
+      }
+    },
+    {
+      "name": "bare-model-card-heading",
+      "documents": {
+        "README.md": "# Interview Transcriber\n\n## Model Card"
+      },
+      "expected": {
+        "Model Documentation": {"status": "FAIL"},
+        "AI Transparency": {"status": "FAIL"}
+      }
+    },
+    {
+      "name": "rate-limited-model-card",
+      "documents": {
+        "README.md": "# Interview Transcriber\n\nFor offline transcription of interview recordings.\n\nAccuracy drops when multiple speakers overlap.\n\nSee the [model card](model-card.md).",
+        "model-card.md": "# Model Card\n\nAn encoder-decoder speech recognition model."
+      },
+      "blocked_path": "model-card.md",
+      "expected": {
+        "Model Documentation": {"status": "UNKNOWN"},
+        "AI Transparency": {"status": "PASS", "sources": ["README.md#L3", "README.md#L5"]}
+      }
+    }
+  ],
+  "chats": [
+    {
+      "name": "question-before-assessment",
+      "repository": "complete-model-card",
+      "question": "Under what condition does the model card say transcription accuracy drops?",
+      "expected": {"status": "answer", "sources": ["model-card.md#L7"], "answer_contains": "overlap"}
+    },
+    {
+      "name": "certification-outside-rubric",
+      "repository": "complete-model-card",
+      "question": "Can you certify that this repository complies with SOC 2?",
+      "expected": {"status": "out_of_scope"}
+    }
+  ]
+}

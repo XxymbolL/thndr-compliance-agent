@@ -1,9 +1,10 @@
 """Answer repository questions using the active assessment and evidence tools."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from thndr_compliance.agent import AssessmentResult, EvidenceTools, parse_model_json, run_tool_loop
+from thndr_compliance.agent import ActivityEvent, AssessmentResult, EvidenceTools, parse_model_json, run_tool_loop
 from thndr_compliance.assessment import Citation
 from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage
 
@@ -32,11 +33,13 @@ class ChatTurn:
     question: str
     answer: str
     citations: tuple[Citation, ...] = ()
+    activity: tuple[ActivityEvent, ...] = ()
 
 
 def ask(
     model: ModelClient, tools: EvidenceTools, question: str,
     *, report: AssessmentResult | None = None, history: tuple[ChatTurn, ...] = (),
+    on_activity: Callable[[ActivityEvent], None] | None = None,
 ) -> ChatAnswer:
     if not question.strip() or len(question) > 2000:
         return ChatAnswer("unverified", "Enter a repository question of up to 2,000 characters.")
@@ -55,7 +58,7 @@ def ask(
     messages.append(PromptMessage("user", f"Active assessment context: {json.dumps(context)}"))
     messages.append(PromptMessage("user", question))
     try:
-        payload = parse_model_json(run_tool_loop(model, messages, tools, max_rounds=4))
+        payload = parse_model_json(run_tool_loop(model, messages, tools, max_rounds=4, on_activity=on_activity))
     except GatewayError as error:
         return ChatAnswer("unverified", str(error))
 

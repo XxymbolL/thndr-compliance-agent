@@ -145,6 +145,40 @@ def test_question_first_chat_uses_tools_and_verifies_sources():
     assert tools.activity[0].tool == "read_document"
 
 
+def test_chat_observes_completed_tools_in_order_before_the_next_model_request():
+    from thndr_compliance.agent import ActivityEvent, EvidenceTools
+    from thndr_compliance.chat import ask
+
+    expected = [
+        ActivityEvent("list_candidate_documents", "repository", "ok"),
+        ActivityEvent("read_document", "models/model_card.md", "unavailable"),
+        ActivityEvent("read_document", "repository", "unavailable"),
+    ]
+    observed = []
+
+    class ObservedModel(ScriptedModel):
+        def complete(self, messages, **kwargs):
+            if any(isinstance(message, ToolResult) for message in messages):
+                assert observed == expected
+            return super().complete(messages, **kwargs)
+
+    model = ObservedModel([
+        ModelReply("", (
+            ToolCall("list", "list_candidate_documents", "{}"),
+            ToolCall("blocked", "read_document", '{"path":"models/model_card.md"}'),
+            ToolCall("outside", "read_document", '{"path":"private-argument.md"}'),
+        )),
+        GatewayError("Gateway unavailable after retrieval."),
+    ])
+    with repo_transport(file_status=429) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "What is in the model card?", on_activity=observed.append)
+
+    assert answer.status == "unverified"
+    assert answer.text == "Gateway unavailable after retrieval."
+    assert tools.activity == observed == expected
+
+
 def test_follow_up_can_reuse_a_verified_assessment_finding():
     from thndr_compliance.agent import AssessmentResult, EvidenceTools
     from thndr_compliance.assessment import Citation, Finding
@@ -159,14 +193,15 @@ def test_follow_up_can_reuse_a_verified_assessment_finding():
         "citations": [{"evidence_id": "finding:0:0"}],
     }))])
 
+    observed = []
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         earlier = ChatTurn("What about transparency?", "It passed.")
-        answer = ask(model, tools, "Which limitation?", report=report, history=(earlier,))
+        answer = ask(model, tools, "Which limitation?", report=report, history=(earlier,), on_activity=observed.append)
 
     assert answer.citations == (Citation(source, "Accuracy can fall."),)
     assert any(message.content == "What about transparency?" for message in model.requests[0][0])
-    assert tools.activity == []
+    assert observed == tools.activity == []
 
 
 def test_chat_withholds_unverified_answers_and_limits_external_compliance_verdicts():

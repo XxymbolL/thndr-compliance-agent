@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -172,7 +173,13 @@ class EvidenceTools:
                            "issues": list(coverage.issues)}
             elif name == "read_document" and set(args) == {"path"} and isinstance(args["path"], str):
                 self._inspected_catalog = True
-                document = self.catalog.read(args["path"])
+                path = args["path"]
+                try:
+                    document = self.catalog.read(path)
+                except GitHubError:
+                    if path in self.catalog.coverage().candidates:
+                        scope = path
+                    raise
                 scope = document.path
                 payload = self._share(f"file:{document.path}", document.path, document.text, 1)
                 if not payload["truncated"]:
@@ -258,7 +265,7 @@ class EvidenceTools:
 
 def run_tool_loop(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, *, first_tool: str | None = None,
-    max_rounds: int = MAX_ROUNDS,
+    max_rounds: int = MAX_ROUNDS, on_activity: Callable[[ActivityEvent], None] | None = None,
 ) -> str:
     total = 0
     for turn in range(max_rounds + 1):
@@ -279,7 +286,12 @@ def run_tool_loop(
         if turn == max_rounds or total > MAX_TOOL_CALLS:
             break
         messages.append(reply)
-        messages.extend(tools.dispatch(call) for call in reply.tool_calls)
+        for call in reply.tool_calls:
+            activity_start = len(tools.activity)
+            messages.append(tools.dispatch(call))
+            if on_activity is not None:
+                for event in tools.activity[activity_start:]:
+                    on_activity(event)
     raise GatewayError("The model reached the tool-call limit before returning an answer.")
 
 

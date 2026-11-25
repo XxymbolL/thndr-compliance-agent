@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from test_evidence import SNAPSHOT, repo_transport
 
 from thndr_compliance.agent import run_assessment
@@ -27,6 +29,7 @@ def call(name, arguments=None):
 
 
 def test_assessment_preserves_objective_statuses_and_validates_document_citations():
+    description = "An encoder-decoder model for speech recognition."
     model = ScriptedModel([
         call("check_repository_facts"),
         call("search_repository_evidence", {"query": "model card limitations transcription"}),
@@ -39,7 +42,7 @@ def test_assessment_preserves_objective_statuses_and_validates_document_citation
             "documentation": {"status": "FAIL"},
             "model_documentation": {
                 "status": "PASS", "explanation": "The repository contains a model card.",
-                "citations": [{"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": "[Evaluation]"}],
+                "citations": [{"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": description}],
             },
             "ai_transparency": {
                 "status": "PASS", "explanation": "The intended use and limitation are documented.",
@@ -51,7 +54,7 @@ def test_assessment_preserves_objective_statuses_and_validates_document_citation
         })),
         ModelReply("{}"),
     ])
-    with repo_transport(objective=True) as transport:
+    with repo_transport(objective=True, extra_documents={"models/model_card.md": description}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
 
     findings = {name: finding for name, _, finding in result.controls}
@@ -113,7 +116,7 @@ def test_rejected_tool_and_complete_review_are_recorded():
             for index, path in enumerate(paths)
         )),
         ModelReply(json.dumps({
-            "ai_transparency": {"status": "FAIL", "citations": [{
+            "ai_transparency": {"status": "FAIL", "explanation": "No limitation found.", "citations": [{
                 "kind": "intended_use", "evidence_id": "file:examples/inference.md", "quote": "Transcription examples.",
             }]},
         })),
@@ -544,3 +547,42 @@ def test_truncated_payload_counts_as_partial_review(monkeypatch):
     assert not result.coverage.reviewed
     assert findings["Model Documentation"].status == "UNKNOWN"
     assert "evidence budget" in findings["Model Documentation"].explanation
+
+
+@pytest.mark.parametrize("bad_fields", [
+    {"citations": "none"},
+    {"citations": [None]},
+    {"citations": [{"kind": "model_card", "evidence_id": "file:missing.md", "quote": "Invented."}]},
+    {"explanation": ""},
+])
+def test_malformed_negative_judgment_is_unknown_even_with_complete_review(bad_fields):
+    from thndr_compliance.agent import _document_finding
+    from thndr_compliance.evidence import ReviewCoverage
+
+    class CompleteReview:
+        def review_coverage(self):
+            return ReviewCoverage((), (), (), (), ())
+
+        def citation(self, value):
+            return None
+
+    tools = CompleteReview()
+    valid = {"status": "FAIL", "explanation": "No model card found.", "citations": []}
+    assert _document_finding(valid, {"model_card"}, "Add a card.", tools).status == "FAIL"
+    assert _document_finding(valid | bad_fields, {"model_card"}, "Add a card.", tools).status == "UNKNOWN"
+
+
+@pytest.mark.parametrize(("path", "document", "quote"), [
+    ("models/model_card.md", "# Model Card\n[Evaluation](../bench/testing.md)", "Evaluation"),
+    ("models/model_card.md", "# Model Card\n[![Weights](badge.svg)](weights.bin)", "Weights"),
+    ("models/model_card.md", "# Model Card", "Model Card"),
+    ("README.md", "# Demo\n## Model Card\n\n## Installation\nInstall from PyPI.", "Install from PyPI."),
+])
+def test_model_card_citations_must_contain_prose_in_the_card(path, document, quote):
+    from thndr_compliance.agent import EvidenceTools
+
+    with repo_transport(objective=True, extra_documents={path: document}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        tools.dispatch(ToolCall("read", "read_document", json.dumps({"path": path})))
+        result = tools.citation({"kind": "model_card", "evidence_id": f"file:{path}", "quote": quote})
+    assert result is None

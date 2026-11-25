@@ -24,7 +24,7 @@ def test_citation_scoring_requires_the_labeled_lines_and_pinned_commit():
     assert evaluate_agent._citation_status(snapshot, documents, (Citation(wrong_commit, quote),), labels) == "invalid permalink or quote"
 
 
-def test_cli_scores_the_six_cases_through_the_production_agent(monkeypatch, capsys):
+def test_cli_scores_the_eight_cases_through_the_production_agent(monkeypatch, capsys):
     def cite(kind, path, quote):
         return {"kind": kind, "evidence_id": f"file:{path}", "quote": quote}
 
@@ -50,6 +50,11 @@ def test_cli_scores_the_six_cases_through_the_production_agent(monkeypatch, caps
             failure,
         ),
         facts, readme, assessment(failure, failure),
+        facts, readme, card, assessment(failure, failure),
+        facts, readme, card, assessment(
+            judgment("PASS", cite("model_card", "model-card.md", "An encoder-decoder speech recognition model.")),
+            failure,
+        ),
         facts, card, readme, assessment(
             judgment("UNKNOWN"),
             judgment("PASS", cite("intended_use", "README.md", "For offline transcription of interview recordings."),
@@ -69,7 +74,7 @@ def test_cli_scores_the_six_cases_through_the_production_agent(monkeypatch, caps
     monkeypatch.setattr(evaluate_agent, "model_client_from_env", configured_model)
     assert evaluate_agent.main() == 0
     output = capsys.readouterr().out
-    assert "6/6 cases passed" in output
+    assert "8/8 cases passed" in output
     assert "expected UNKNOWN, got UNKNOWN | citations: none | coverage: blocked file recorded" in output
     assert "expected answer, got answer | citations: valid" in output
 
@@ -78,7 +83,7 @@ def test_cli_fails_when_model_judgments_do_not_match_labels(monkeypatch, capsys)
     @contextmanager
     def configured_model():
         facts_and_no_decision = [call("check_repository_facts"), ModelReply("{}")]
-        yield ScriptedModel([*facts_and_no_decision * 4, ModelReply("{}"), ModelReply("{}")])
+        yield ScriptedModel([*facts_and_no_decision * 6, ModelReply("{}"), ModelReply("{}")])
 
     monkeypatch.setattr(evaluate_agent, "model_client_from_env", configured_model)
     assert evaluate_agent.main() == 1
@@ -99,4 +104,4 @@ def test_cli_exits_with_failure_when_gateway_is_unavailable(monkeypatch, capsys,
     output = capsys.readouterr()
     assert "Gateway unavailable." in output.err
     if during_request:
-        assert "0/6 cases passed" in output.out
+        assert "0/8 cases passed" in output.out

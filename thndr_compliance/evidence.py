@@ -98,6 +98,9 @@ class EvidenceCatalog:
             self._readme_error = None
             self._unavailable.clear()
 
+    def cached_document(self, path: str) -> DocumentEvidence | None:
+        return self._documents.get(path)
+
     def get_readme(self) -> DocumentEvidence | None:
         if self._readme_error is not None:
             raise GitHubError(self._readme_error)

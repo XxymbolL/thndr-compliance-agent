@@ -11,7 +11,7 @@
 
 | Control | Status | Next action |
 | --- | --- | --- |
-| Documentation | `PASS` |  |
+| Documentation — Nonempty README | `PASS` |  |
 | Licensing | `PASS` |  |
 | Model Documentation | `UNKNOWN` | Retry when the model API is available. |
 | AI Transparency | `UNKNOWN` | Retry when the model API is available. |

@@ -36,7 +36,10 @@ Open **Chat** from the sidebar before or after an assessment. For example, ask â
 
 ## Whisper demo
 
-- [Generated Whisper report](reports/whisper.md)
+The sample run recorded two `UNKNOWN` findings after a timeout from the configured model gateway. It also records the three completed objective checks.
+
+- [Whisper report (Markdown)](reports/whisper.md)
+- [Whisper report (PDF)](reports/whisper.pdf)
 - [Assessment screenshot](demo/whisper-assessment.png)
 - [Follow-up screenshot](demo/whisper-follow-up.png)
 

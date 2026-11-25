@@ -132,6 +132,10 @@ def _score_assessment(case, snapshot: RepositorySnapshot, documents: dict[str, s
             unavailable = dict(result.coverage.unavailable) if result.coverage is not None else {}
             context_ok = blocked in unavailable and blocked in finding.explanation and "rate limit" in finding.explanation
             context = " | coverage: blocked file recorded" if context_ok else " | coverage: blocked file missing"
+        if finding.status == "UNKNOWN":
+            context += f" | reason: {' '.join(finding.explanation.split())}"
+        if finding.review_note:
+            context += f" | agent review: {' '.join(finding.review_note.split())}"
         checks.append(_report_check(name, expected["status"], finding.status, citations,
                                     context=context, context_ok=context_ok))
     return all(checks)

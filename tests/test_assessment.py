@@ -183,3 +183,51 @@ def test_security_rubric(text, expected_status, anchor):
     assert finding.source_url == f"{expected_url}{anchor}"
     if anchor == "#L1-L2":
         assert finding.excerpt == text
+
+
+def test_agent_review_is_the_same_in_assessment_markdown_and_pdf(monkeypatch):
+    from io import BytesIO
+
+    from pypdf import PdfReader
+    from test_agent import ScriptedModel, call
+
+    from thndr_compliance.llm import ModelReply
+    from thndr_compliance.report import render_markdown
+    from thndr_compliance.report_pdf import render_pdf
+
+    @contextmanager
+    def fake_github_client():
+        with github_fixture(text=" ") as transport:
+            yield GitHubClient(transport)
+
+    @contextmanager
+    def fake_model():
+        yield ScriptedModel([
+            call("check_repository_facts"),
+            ModelReply('{"documentation":{"status":"PASS"},"licensing":{"status":"FAIL"},"security":{"status":"PASS"}}'),
+        ])
+
+    monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github_client)
+    monkeypatch.setattr("thndr_compliance.llm.model_client_from_env", fake_model)
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+    app.text_input[0].set_value(REPO)
+    app.button[0].click().run()
+    assert not app.exception
+
+    result = app.session_state["assessment_result"]
+    markdown = render_markdown(result)
+    pages = PdfReader(BytesIO(render_pdf(result))).pages
+    pdf = " ".join(" ".join(page.extract_text().split()) for page in pages)
+    assert "Agent review" not in pages[0].extract_text()
+    assert "Agent review" not in markdown.partition("## Scope and methodology")[0]
+    assert app.radio(key="assessment_control").options == [
+        "Documentation · FAIL", "Licensing · PASS", "Model Documentation · UNKNOWN",
+        "AI Transparency · UNKNOWN", "Security · FAIL",
+    ]
+    for name, _, finding in result.controls:
+        if finding.review_note:
+            app.radio(key="assessment_control").set_value(name).run()
+            assert any(item.value == "**Agent review**" for item in app.markdown)
+            assert finding.review_note in [item.value for item in app.text]
+            assert f"**Agent review** {finding.review_note}" in markdown
+            assert f"Agent review {finding.review_note}" in pdf

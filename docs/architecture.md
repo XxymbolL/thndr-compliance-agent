@@ -89,19 +89,20 @@ A follow-up uses the stored report, recent conversation, and available evidence 
 
 | Boundary | Responsibility |
 | --- | --- |
-| Streamlit UI | Accept repository URLs and questions. Display findings, citations, and tool activity. Offer the Markdown download. |
+| Streamlit UI | Accept repository URLs and questions. Display assessment progress, findings, document citations, and tool activity. Offer Markdown and PDF downloads. |
 | Assessment and chat workflow | Resolve the snapshot, own session context, coordinate model calls, track coverage, and produce a report or answer. |
 | Evidence tools and GitHub client | Validate tool arguments, bind calls to the selected repository and commit, and retrieve or rank in-scope evidence. Return retrieval outcomes and evidence IDs. |
 | LLM adapter | Translate shared messages, tool calls, and tool results into Chat Completions or Anthropic Messages. |
 | Rubric | Apply objective checks, validate document judgments and citations, and decide each control status from evidence and coverage. |
-| Report rendering | Use the same structured report data for Streamlit and Markdown. Format citations as links to files and lines at the assessed commit. |
+| Report rendering | Use the same frozen assessment data for Streamlit, Markdown, and PDF. Format citations as links to files and lines at the assessed commit. |
 
 ## Technical decisions
 
 - **One application with testable modules.** The local demo has one application process. Plain Python interfaces let tests exercise GitHub retrieval, tool execution, and rubric decisions with mocked HTTP responses.
-- **Model-selected evidence, validated findings.** The model chooses which documents to examine and evaluates model documentation and transparency. Python applies the objective rubric, confirms evidence IDs and exact quotes against retrieved text, and derives source URLs from the active snapshot. Repository text is untrusted evidence.
+- **Model-selected evidence, validated findings.** The model chooses which documents to examine and judges semantic relevance. Python validates the judgment shape, blocks heading-only and link-only model card citations, confirms evidence IDs and exact quotes, and derives source URLs from the active snapshot. Repository text is untrusted evidence.
 - **Ranked retrieval with coverage tracked separately.** Use BM25 over source-addressable text chunks. BM25 and a local dense hybrid each found all eight expected sources in the top five across six labeled queries, and both preserved correct source locations. On this fixture, the additional embedding model added no measured retrieval benefit. A ranked excerpt can support a finding. An absence-based `FAIL` requires full review of the applicable evidence.
-- **Repository-scoped memory.** Keep conversation and evidence in session memory under the selected repository and commit. This supports follow-up questions and prevents evidence from different revisions being mixed. Report export provides a durable snapshot.
+- **Repository-scoped memory.** Keep conversation and evidence in session memory under the selected repository and commit. Chat distinguishes references to structured assessment findings from verbatim document citations. Report export provides a durable snapshot.
+- **Bounded assessment scheduling.** Streamlit reports the current phase and completed tools. The assessment stops starting new model turns and tools after 120 seconds. In-flight requests retain their transport timeouts. The objective checks run through the fallback path when needed, and unfinished document judgments become `UNKNOWN`.
 - **Provider-neutral tool calling.** The workflow uses one model interface. OmniRoute is the reference gateway, with Chat Completions as the default configuration. Native Anthropic Messages is also supported.
 
 See [GitHub REST repository contents](https://docs.github.com/en/rest/repos/contents) for pinned document retrieval and [GitHub source permalinks](https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files) for citation links.

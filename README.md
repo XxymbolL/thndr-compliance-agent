@@ -13,26 +13,38 @@ python -m pip install -e '.[dev]'
 test -f .env || cp .env.example .env
 ```
 
-Set `BASE_URL`, `API_KEY`, and `MODEL` in the local `.env`. Choose the base URL for your configured protocol.
+For a direct OpenAI setup, put the following in the ignored local `.env` and replace the placeholder with your OpenAI API key.
+
+```dotenv
+LLM_PROVIDER=openai
+BASE_URL=https://api.openai.com/v1
+MODEL=gpt-5.4-mini-2026-03-17
+API_KEY=your-openai-api-key
+```
+
+OpenAI documents Chat Completions and function calling for this model. The published demo and the live evaluation here use OmniRoute. Verify your direct setup with the tool-call round trip below. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+
+For another provider, use its endpoint, tool-capable model ID, and API key with the matching protocol.
 
 | `LLM_PROVIDER` | API | Base URL |
 | --- | --- | --- |
 | `openai` (default) | OpenAI-compatible Chat Completions | API prefix, typically ending in `/v1` |
 | `anthropic` | Anthropic Messages | Service root. The SDK adds `/v1/messages`. |
 
-The reference gateway is OmniRoute. The selected model must support tool calls and accept tool results in a later turn. To confirm compatibility, run `python -m scripts.check_llm`. Set `GITHUB_TOKEN` if you need authenticated GitHub read limits. The local `.env` is ignored by Git.
+The selected model must support tool calls and accept tool results in a later turn. Public repositories can be assessed anonymously. If GitHub returns a rate-limit error, set the optional `GITHUB_TOKEN` in the local `.env` and retry at the same commit.
 
 ```sh
+python -m scripts.check_llm
 python -m streamlit run app.py
 ```
 
 ## Assess a repository
 
-Enter a public repository URL such as `https://github.com/openai/whisper` at the top of the workspace and select **Run assessment**. The **Assessment** page lists all five controls and their statuses. Select a control to inspect its evidence. Use **Download Markdown report** or **Download PDF** to save the assessment. The repository toolbar displays the default branch and pinned commit across workspace pages.
+Enter `https://github.com/openai/whisper` at the top of the workspace and select **Run assessment**. The page shows when it is waiting for the model and which evidence tools have finished. Select **Model Documentation** and open a source link at the assessed commit. Use **Download Markdown report** or **Download PDF** to save the assessment. The repository toolbar displays the default branch and pinned commit across workspace pages.
 
 If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. Both report formats preserve the commit, findings, and evidence coverage from the run that produced them.
 
-Open **Chat** from the sidebar before or after an assessment. For example, ask “What limitations are documented?” or “Why did the licensing control pass?” Follow-ups use the active repository and commit, along with verified findings and recent messages from that session. Tool calls appear as they finish. Open **Tool activity** above a reply to see the steps for that question. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval for the current commit.
+Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** to see the retrieval steps and **Sources** to inspect the verbatim excerpts. A follow-up such as “Why did Security fail?” can cite **Assessment findings**, which shows the status, explanation, and checked paths. Chat uses the active repository and commit, along with findings and recent messages from that session. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval for the current commit.
 
 ## Whisper demo
 
@@ -90,13 +102,15 @@ python -m scripts.evaluate_agent
 
 The command runs the production assessment and chat workflows with the configured model and mock GitHub responses at a fixed commit. It checks all five assessment statuses, the coverage behind negative or blocked findings, and whether citations quote the labeled evidence at that commit. Chat checks cover a factual answer before assessment and a certification request outside the rubric. A mismatch or gateway failure exits with status 1. The offline pytest suite checks the runner with scripted model responses. [Labeled cases](tests/fixtures/agent.json)
 
-One live run through OmniRoute with the configured model ID `mac` passed **6 of 6 cases**. All 20 assessment statuses matched the labels, and all required citations matched the pinned fixture evidence.
+One live run through OmniRoute with the configured model ID `mac` passed **8 of 8 cases**. All 30 assessment statuses matched the labels, and all required citations matched the pinned fixture evidence.
 
 | Case | Observed result |
 | --- | --- |
 | Dedicated model card | Model Documentation and AI Transparency both `PASS` with verified evidence. |
 | README model card with a vague limitation | Model Documentation `PASS` with a README citation. AI Transparency `FAIL` after full review. |
 | Bare model card heading | Model Documentation and AI Transparency both `FAIL` after full review. |
+| Link-only model card | Model Documentation and AI Transparency both `FAIL` after full review. |
+| Authentic but irrelevant limitation | Model Documentation `PASS`. AI Transparency `FAIL` after full review because the fixture constrains the benchmark viewer. |
 | Rate-limited model card | Model Documentation `UNKNOWN`, with the blocked file recorded. AI Transparency `PASS` with README citations. |
 | Factual question before assessment | `answer` identified overlapping speakers and cited the model card at the pinned commit. |
 | Certification outside the rubric | `out_of_scope`. |

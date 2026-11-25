@@ -52,7 +52,6 @@ def test_pdf_preserves_the_report_snapshot_and_links_across_pages():
     assert first.index("What needs attention") < first.index("Add SECURITY.md")
     assert first.index("Add SECURITY.md") < first.index("Could not read docs/restricted.md.")
     assert first.index("Retry at this commit.") < first.index("Control results")
-    assert "Documentation — Nonempty README" in first
     second = reader.pages[1].extract_text()
     assert "Findings" in second
     assert second.index("Criterion") < second.index("Decision") < second.index("README.md")

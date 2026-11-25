@@ -23,7 +23,6 @@ from thndr_compliance.report import (
     REPORT_TITLE,
     SCOPE_AND_METHOD,
     STATUS_DEFINITIONS,
-    control_summary_label,
     report_citations,
     status_counts,
     summary_action,
@@ -159,7 +158,7 @@ def _overview(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
     rows = [[Paragraph(f"<b>{label}</b>", styles["cell"]) for label in ("Control", "Status")]]
     for title, _, finding in result.controls:
         rows.append([
-            Paragraph(_text(control_summary_label(title)), styles["cell"]),
+            Paragraph(_text(title), styles["cell"]),
             Paragraph(f"<b>{finding.status}</b>", styles["cell"]),
         ])
     table = Table(rows, colWidths=(CONTENT_WIDTH - 104, 104), repeatRows=1, hAlign="LEFT")

@@ -111,7 +111,7 @@ def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     [source] = app.get("link_button")
     assert source.proto.url == f"{REPO}/blob/{COMMIT}/README.md#L1"
     assert app.radio(key="assessment_control").options == [
-        "Documentation — Nonempty README · PASS", "Licensing · PASS", "Model Documentation · UNKNOWN",
+        "Documentation · PASS", "Licensing · PASS", "Model Documentation · UNKNOWN",
         "AI Transparency · UNKNOWN", "Security · FAIL",
     ]
 

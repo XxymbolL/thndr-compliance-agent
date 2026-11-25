@@ -69,8 +69,10 @@ def _link(label: str, url: str) -> str:
 def _source_location(url: str) -> str:
     parts = urlsplit(url)
     path = unquote(parts.path.split("/", 5)[-1])
-    line = parts.fragment.removeprefix("L")
-    return f"{path}, line {line}" if line.isdigit() else path
+    start, _, end = parts.fragment.removeprefix("L").partition("-L")
+    if start.isdigit() and end.isdigit():
+        return f"{path}, lines {start}–{end}"
+    return f"{path}, line {start}" if start.isdigit() and not end else path
 
 
 def _styles() -> dict[str, ParagraphStyle]:

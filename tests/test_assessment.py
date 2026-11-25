@@ -158,16 +158,20 @@ def test_missing_license_and_policy_are_failed_controls():
 
 
 @pytest.mark.parametrize(
-    ("text", "expected_status"),
+    ("text", "expected_status", "anchor"),
     [
-        ("# Security\nReport security vulnerabilities through GitHub Security Advisories.", "PASS"),
-        ("# Security\nPlease report vulnerabilities via email.", "PASS"),
-        ("# Reporting vulnerabilities", "UNKNOWN"),
-        ("Do not report security vulnerabilities publicly.", "UNKNOWN"),
-        (" \n", "FAIL"),
+        ("# Security\nReport security vulnerabilities through GitHub Security Advisories.", "PASS", "#L2"),
+        ("# Security\nPlease report vulnerabilities via email.", "PASS", "#L2"),
+        ("# Reporting a vulnerability\nPlease contact security@example.org.", "PASS", "#L1-L2"),
+        ("# Reporting a vulnerability\nPlease contact us.", "UNKNOWN", ""),
+        ("# Reporting a vulnerability\n## Community\nPlease contact community@example.org.", "UNKNOWN", ""),
+        ("# Reporting a vulnerability\nDo not contact security@example.org.", "UNKNOWN", ""),
+        ("# Reporting vulnerabilities", "UNKNOWN", ""),
+        ("Do not report security vulnerabilities publicly.", "UNKNOWN", ""),
+        (" \n", "FAIL", ""),
     ],
 )
-def test_security_rubric(text, expected_status):
+def test_security_rubric(text, expected_status, anchor):
     from thndr_compliance.assessment import assess_security
     from thndr_compliance.github import DocumentEvidence, RepositorySnapshot, parse_repository_url
 
@@ -176,4 +180,6 @@ def test_security_rubric(text, expected_status):
 
     assert finding.status == expected_status
     expected_url = f"{REPO}/blob/{COMMIT}/.github/SECURITY.md"
-    assert finding.source_url == (f"{expected_url}#L2" if expected_status == "PASS" else expected_url)
+    assert finding.source_url == f"{expected_url}{anchor}"
+    if anchor == "#L1-L2":
+        assert finding.excerpt == text

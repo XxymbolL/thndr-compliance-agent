@@ -22,10 +22,11 @@ APPROVED_LICENSES = {"MIT", "Apache-2.0"}
 REPORTING_ACTION = re.compile(r"\b(?:report|reporting|submit|disclose|contact|email)\b", re.I)
 SECURITY_CONTEXT = re.compile(r"\b(?:vulnerabilit\w*|security (?:issue|advisory|advisories|bug|team)|disclosure)\b", re.I)
 REPORTING_CHANNEL = re.compile(
-    r"\b(?:e-?mail|by|via|through|to|security advisor(?:y|ies)|security team)\b|https?://|@",
+    r"\b(?:e-?mail|security advisor(?:y|ies)|security team)\b|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}",
     re.I,
 )
 PROHIBITION = re.compile(r"\b(?:do not|don't|never|avoid)\b", re.I)
+SECTION_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
 Evidence = TypeVar("Evidence")
 
 
@@ -153,17 +154,43 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             missing_paths=SECURITY_PATHS,
             retest="Re-run the assessment at the commit that adds the policy.",
         )
-    for number, line in enumerate(evidence.text.split("\n"), start=1):
+    lines = evidence.text.split("\n")
+    reporting_heading = None
+    fence = ""
+    for number, line in enumerate(lines, start=1):
         text = line.strip()
-        if text.startswith("#") or PROHIBITION.search(text):
+        marker = text[:3]
+        if marker in ("```", "~~~") and (not fence or marker == fence):
+            fence = "" if fence else marker
             continue
-        if REPORTING_ACTION.search(text) and SECURITY_CONTEXT.search(text) and REPORTING_CHANNEL.search(text):
-            return Finding(
-                "PASS",
-                "The repository security policy includes vulnerability reporting information.",
-                source_url=snapshot.file_url(evidence.path, line=number),
-                excerpt=text[:200],
-            )
+        if fence:
+            continue
+        heading = SECTION_HEADING.match(line)
+        if heading:
+            title = heading[1]
+            reporting_heading = number if SECURITY_CONTEXT.search(title) and not PROHIBITION.search(title) else None
+            continue
+        if PROHIBITION.search(text) or not (REPORTING_ACTION.search(text) and REPORTING_CHANNEL.search(text)):
+            continue
+        explicit_context = SECURITY_CONTEXT.search(text)
+        if not explicit_context and reporting_heading is None:
+            continue
+        start = number if explicit_context else reporting_heading
+        source = snapshot.file_url(evidence.path, line=start)
+        excerpt = text[:200]
+        citations = ()
+        if start != number:
+            source += f"-L{number}"
+            passage = "\n".join(lines[start - 1:number])
+            if len(passage) <= 800:
+                excerpt = passage
+            else:
+                citations = (
+                    Citation(snapshot.file_url(evidence.path, line=start), lines[start - 1].strip()[:200]),
+                    Citation(snapshot.file_url(evidence.path, line=number), excerpt),
+                )
+        return Finding("PASS", "The repository security policy includes vulnerability reporting information.",
+                       source_url=source, excerpt=excerpt, citations=citations)
     source = snapshot.file_url(evidence.path)
     if not evidence.text.strip():
         return Finding(

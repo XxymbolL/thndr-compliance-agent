@@ -59,8 +59,10 @@ Use descriptive prose from the card itself. Headings, badges, and links do not d
 For AI Transparency, a specific intended use and a concrete limitation can come from different files.
 Verify that each quote directly supports its assigned kind. A version, author, feature, or constraint
 of a supporting tool is not a limitation of the model. When either claim lacks support, do not pass it.
-Use search or list to find evidence, then read relevant documents. Before claiming evidence is absent,
-read every relevant candidate in full and consider unavailable evidence. Prefer UNKNOWN if review is incomplete.
+Use search or list to find evidence, then read relevant documents. Before assigning FAIL to either
+document control, call list_candidate_documents and use read_document on every listed candidate
+you have not read in full, including the README. The facts tool and search excerpts do not count as
+full reads. If all candidates cannot be read in full, use UNKNOWN for any unsupported control.
 Return a single JSON object with keys documentation, licensing, model_documentation, ai_transparency,
 and security. Each value is an object with status (PASS, FAIL, or UNKNOWN), explanation (a concise string),
 and citations (an array of objects with evidence_id, quote, and kind). Use exact nonempty substrings

@@ -22,7 +22,7 @@ MODEL=gpt-5.4-mini-2026-03-17
 API_KEY=your-openai-api-key
 ```
 
-OpenAI documents Chat Completions and function calling for this model. The published demo and the live evaluation here use OmniRoute. Verify your direct setup with the tool-call round trip below. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+OpenAI documents Chat Completions and function calling for this model. The included demo and live evaluation use OmniRoute. Direct OpenAI verification for this submission is pending a direct API key. Verify your setup with the tool-call round trip below. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 
 For another provider, use its endpoint, tool-capable model ID, and API key with the matching protocol.
 
@@ -48,7 +48,7 @@ Open **Chat** from the sidebar and ask “What does the Whisper model card say a
 
 ## Whisper demo
 
-The sample run recorded two `UNKNOWN` findings after a timeout from the configured model gateway. It also records the three completed objective checks.
+The live run used OmniRoute with model ID `mac`. It found **4 PASS and 1 FAIL** at commit `86098128c0b4f24f0e2aa2994de830614b474227`. The Security finding records the three checked paths for an in-repository reporting policy. The follow-up used the same commit and cites the Whisper model card on hallucinations.
 
 - [Whisper report (Markdown)](reports/whisper.md)
 - [Whisper report (PDF)](reports/whisper.pdf)

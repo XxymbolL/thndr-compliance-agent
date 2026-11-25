@@ -3,18 +3,18 @@
 - **Repository** [openai/whisper](https://github.com/openai/whisper)
 - **Default branch** main
 - **Assessed commit** [`86098128c0b4f24f0e2aa2994de830614b474227`](https://github.com/openai/whisper/tree/86098128c0b4f24f0e2aa2994de830614b474227)
-- **Assessed at** 2026-11-25T06:37:02+00:00
+- **Assessed at** 2026-11-25T13:55:05+00:00
 
 ## Summary
 
-2 PASS · 1 FAIL · 2 UNKNOWN
+4 PASS · 1 FAIL · 0 UNKNOWN
 
 | Control | Status | Next action |
 | --- | --- | --- |
 | Documentation | `PASS` |  |
 | Licensing | `PASS` |  |
-| Model Documentation | `UNKNOWN` | Retry when the model API is available. |
-| AI Transparency | `UNKNOWN` | Retry when the model API is available. |
+| Model Documentation | `PASS` |  |
+| AI Transparency | `PASS` |  |
 | Security | `FAIL` | Add SECURITY.md with instructions for reporting vulnerabilities. |
 
 ## Scope and methodology
@@ -53,21 +53,29 @@ GitHub identifies the repository license as MIT.
 
 A dedicated model card or a clearly identifiable README model card section describes the model.
 
-**Status** `UNKNOWN`
+**Status** `PASS`
 
-Could not connect to the LLM API or the request timed out.
+The repository has an identifiable model card with substantive information about Whisper.
 
-**Next step** Retry when the model API is available.
+[Model card](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L10)
+
+> The Whisper models are trained for speech recognition and translation tasks, capable of transcribing speech audio into the text in the language it is spoken \(ASR\) as well as translated into English \(speech translation\).
 
 ## AI Transparency
 
 Repository documentation states a specific intended use and at least one concrete limitation.
 
-**Status** `UNKNOWN`
+**Status** `PASS`
 
-Could not connect to the LLM API or the request timed out.
+The model card states an intended use and a concrete model limitation.
 
-**Next step** Retry when the model API is available.
+[Intended use](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L42)
+
+> The primary intended users of these models are AI researchers studying the robustness, generalization, capabilities, biases, and constraints of the current model.
+
+[Limitation](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L60)
+
+> the predictions may include texts that are not actually spoken in the audio input \(i.e. hallucination\).
 
 ## Security
 
@@ -91,10 +99,7 @@ The repository checks confirmed that a security reporting policy was absent at t
 
 Applies to Model Documentation and AI Transparency on this assessment run.
 
-**Not reviewed**
+**Reviewed in full**
 
 - README.md
-
-**Discovery and limits**
-
-- The model did not request document discovery or review.
+- model-card.md

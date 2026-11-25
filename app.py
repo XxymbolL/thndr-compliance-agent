@@ -2,12 +2,14 @@ from html import escape
 from pathlib import Path
 
 import streamlit as st
+from reportlab.platypus.doctemplate import LayoutError
 
 from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.chat import ChatAnswer, ChatTurn, ask
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
 from thndr_compliance.llm import GatewayError, model_client_from_env
 from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
+from thndr_compliance.report_pdf import render_pdf
 
 
 TOOL_LABELS = {
@@ -42,6 +44,7 @@ def _context(github, repository, *, refresh=False):
     tools = EvidenceTools(github, snapshot)
     st.session_state["review_tools"] = tools
     st.session_state.pop("assessment_result", None)
+    st.session_state.pop("assessment_pdf", None)
     st.session_state.pop("assessment_control", None)
     st.session_state["chat_history"] = ()
     return tools
@@ -58,8 +61,21 @@ def _matches_selection(repository_url):
     return tools.snapshot.repository.full_name.casefold() == selected.full_name.casefold()
 
 
+def _assessment_pdf(result):
+    cached = st.session_state.get("assessment_pdf")
+    if cached is None or cached[0] is not result:
+        try:
+            pdf = render_pdf(result)
+        except (LayoutError, ValueError):
+            pdf = None
+        cached = (result, pdf)
+        st.session_state["assessment_pdf"] = cached
+    return cached[1]
+
+
 def _assessment_overview(result):
     snapshot = result.snapshot
+    name = f"{snapshot.repository.owner}-{snapshot.repository.name}-{snapshot.commit_sha[:7]}"
     counts = status_counts(result)
     chips = "".join(
         f'<span class="th-status-chip th-status-{status.lower()}">{count} {status}</span>'
@@ -79,10 +95,17 @@ def _assessment_overview(result):
             st.download_button(
                 "Download Markdown report",
                 render_markdown(result),
-                file_name=f"{snapshot.repository.owner}-{snapshot.repository.name}-{snapshot.commit_sha[:7]}.md",
+                file_name=f"{name}.md",
                 mime="text/markdown",
                 icon=":material/download:",
+                on_click="ignore",
             )
+            pdf = _assessment_pdf(result)
+            if pdf is None:
+                st.caption("PDF could not be generated for this assessment.")
+            else:
+                st.download_button("Download PDF", pdf, file_name=f"{name}.pdf", mime="application/pdf",
+                                   icon=":material/download:", on_click="ignore")
 
 
 def _render_finding(name, criterion, finding):

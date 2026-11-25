@@ -12,11 +12,12 @@ dependencies = [
     "httpx>=0.27,<1",
     "openai>=1.70,<3",
     "python-dotenv>=1,<2",
+    "reportlab>=5.1.1,<6",
     "streamlit>=1.49,<2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10"]
+dev = ["pytest>=8,<10", "pypdf>=5,<7"]
 eval = ["fastembed==0.9.1"]
 
 [tool.setuptools.packages.find]

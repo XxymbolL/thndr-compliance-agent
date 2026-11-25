@@ -28,9 +28,9 @@ python -m streamlit run app.py
 
 ## Assess a repository
 
-Enter a public repository URL such as `https://github.com/openai/whisper` at the top of the workspace and select **Run assessment**. The **Assessment** page lists all five controls and their statuses. Select a control to inspect its evidence and use **Download Markdown report** to save the full assessment. The repository toolbar displays the default branch and pinned commit across workspace pages.
+Enter a public repository URL such as `https://github.com/openai/whisper` at the top of the workspace and select **Run assessment**. The **Assessment** page lists all five controls and their statuses. Select a control to inspect its evidence. Use **Download Markdown report** or **Download PDF** to save the assessment. The repository toolbar displays the default branch and pinned commit across workspace pages.
 
-If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. The Markdown report preserves the coverage from the run that produced it.
+If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. Both report formats preserve the commit, findings, and evidence coverage from the run that produced them.
 
 Open **Chat** from the sidebar before or after an assessment. For example, ask “What limitations are documented?” or “Why did the licensing control pass?” Follow-ups use the active repository and commit, along with verified findings and recent messages from that session. Tool calls appear as they finish. Open **Tool activity** above a reply to see the steps for that question. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval for the current commit.
 

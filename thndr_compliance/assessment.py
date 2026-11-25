@@ -146,10 +146,9 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
 
 def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | None) -> Finding:
     if evidence is None:
-        locations = ", ".join(SECURITY_PATHS)
         return Finding(
             "FAIL",
-            f"No repository security policy was found in {locations}.",
+            "The repository checks confirmed that a security reporting policy was absent at the assessed commit.",
             remediation="Add SECURITY.md with instructions for reporting vulnerabilities.",
             missing_paths=SECURITY_PATHS,
             retest="Re-run the assessment at the commit that adds the policy.",

@@ -70,6 +70,17 @@ def test_an_unreadable_readme_produces_unknown():
 
 
 def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
+    from thndr_compliance import report_pdf
+
+    pdf_runs = []
+    original_render = report_pdf.render_pdf
+
+    def recording_render(result):
+        pdf_runs.append(result)
+        return original_render(result)
+
+    monkeypatch.setattr(report_pdf, "render_pdf", recording_render)
+
     @contextmanager
     def fake_github_client():
         with github_fixture() as transport:
@@ -101,7 +112,15 @@ def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     [license_source] = app.get("link_button")
     assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
     assert [tab.label for tab in app.tabs] == ["Finding", "Evidence coverage"]
-    assert app.get("download_button")[0].proto.label == "Download Markdown report"
+    assert [button.proto.label for button in app.get("download_button")] == [
+        "Download Markdown report", "Download PDF",
+    ]
+    assert pdf_runs == [app.session_state["assessment_result"]]
+    first = pdf_runs[0]
+    next(button for button in app.button if button.label == "Retry at this commit").click().run()
+    assert not app.exception
+    assert len(pdf_runs) == 2 and pdf_runs[1] is app.session_state["assessment_result"]
+    assert pdf_runs[1].snapshot == first.snapshot
 
 
 @pytest.mark.parametrize(

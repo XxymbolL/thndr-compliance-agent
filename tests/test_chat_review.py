@@ -166,8 +166,8 @@ def test_missing_number_preserves_the_supported_qualitative_answer():
         call("read_document", {"path": "reports/eval.md"}),
         ModelReply('{"status":"unverified"}'),
         ModelReply(json.dumps({
-            "status": "answer",
-            "answer": f"I could not verify a percentage for overlapping speech. {quote}",
+            "status": "partial",
+            "answer": "A separate benchmark establishes a lower overall accuracy.",
             "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}],
         })),
     ])
@@ -176,9 +176,34 @@ def test_missing_number_preserves_the_supported_qualitative_answer():
         answer = ask(model, tools, question)
 
     assert answer.status == "answer"
-    assert "could not verify a percentage" in answer.text and quote in answer.text
+    assert "could not verify a numeric value" in answer.text and quote in answer.text
+    assert "benchmark" not in answer.text
     assert answer.citations == (Citation(SNAPSHOT.file_url("reports/eval.md", line=1), quote),)
     assert len(model.requests) == 3 and len(tools.activity) == 1
     messages = model.requests[-1][0]
     assert "supported part" in messages[-1].content
     assert any(isinstance(message, ToolResult) for message in messages)
+
+
+def test_verified_numeric_answer_is_preserved_for_a_question_with_a_fallback():
+    import json
+
+    from test_agent import call
+
+    from thndr_compliance.llm import ModelReply
+
+    quote = "The overlap test had a 12% transcription error rate."
+    model = ScriptedModel([
+        call("read_document", {"path": "reports/eval.md"}),
+        ModelReply(json.dumps({
+            "status": "answer", "answer": quote,
+            "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}],
+        })),
+    ])
+    with repo_transport(extra_documents={"reports/eval.md": quote}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "What percentage of errors was observed? If unavailable, what can be verified?")
+
+    assert answer.text == quote
+    assert answer.citations == (Citation(SNAPSHOT.file_url("reports/eval.md", line=1), quote),)
+    assert len(model.requests) == 2

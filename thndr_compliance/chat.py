@@ -22,6 +22,10 @@ QUALITATIVE_FALLBACK = re.compile(
     r"apa yang (?:bisa|dapat) diverifikasi)\b",
     re.IGNORECASE,
 )
+NUMERIC_QUESTION = re.compile(
+    r"\b(?:percent(?:age)?|numeric|numbers?|rates?|how (?:many|much|often)|berapa|persentase|angka)\b",
+    re.IGNORECASE,
+)
 SCOPE_LIMIT = (
     "This assessment only covers the five repository controls: Documentation, Licensing, "
     "Model Documentation, AI Transparency, and Security. "
@@ -35,11 +39,13 @@ found in retrieved documents. Use the active commit and the provided tools. If a
 reuse its verified findings and source IDs. If the user asks for an external compliance verdict
 (such as GDPR, SOC 2, or a general legal certification), use out_of_scope. Distinguish the
 actual rubric criterion and retest instructions from optional advice. For a question that asks for a
-number and a qualitative fallback, give a number only if it measures the exact question. Otherwise say
-what number you could not verify and cite the qualitative statement that the source supports. Preserve
-qualifiers such as "may". Use unverified when you cannot support any requested part. Never infer
-repository-wide absence from ranked search. Reply in the language of the question.
-Return one JSON object with status (answer, unverified, or out_of_scope), answer, and citations.
+number and a qualitative fallback, give a number only if it measures the exact question. If you
+cannot verify the number but can verify a qualitative statement, return status partial with the
+source quote that directly supports that statement. The app will render the verified quote and the
+numeric evidence limit. Choose the shortest quote that retains qualifiers such as "may". Use
+unverified when you cannot support any requested part. Never infer repository-wide absence from
+ranked search. Reply in the language of the question.
+Return one JSON object with status (answer, partial, unverified, or out_of_scope), answer, and citations.
 For status answer, cite each material claim with the appropriate ID. For a finding or a saved quote,
 copy only its evidence_id into a citation object. The top-level ID refers to the finding. For source
 quotes, use the corresponding nested ID, including one per kind if both were requested. For a searched
@@ -71,13 +77,14 @@ def _valid_chat_payload(payload: dict | None) -> bool:
     if status in ("unverified", "out_of_scope"):
         return True
     text, references = payload.get("answer"), payload.get("citations")
-    return (status == "answer" and isinstance(text, str) and bool(text.strip())
+    return (status in ("answer", "partial")
+            and (status == "partial" or isinstance(text, str) and bool(text.strip()))
             and isinstance(references, list) and 1 <= len(references) <= 6
             and all(isinstance(item, dict) and isinstance(item.get("evidence_id"), str)
                     and bool(item["evidence_id"].strip()) for item in references))
 
 
-def _chat_answer(payload: dict | None, tools: EvidenceTools) -> ChatAnswer | None:
+def _chat_answer(payload: dict | None, tools: EvidenceTools, *, numeric_fallback: bool) -> ChatAnswer | None:
     if payload is None or not _valid_chat_payload(payload):
         return None
     if payload["status"] == "out_of_scope":
@@ -91,6 +98,12 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools) -> ChatAnswer | Non
         return ChatAnswer("unverified", UNVERIFIED_REFERENCES)
     citations = tuple(value for value in verified if isinstance(value, Citation))
     findings = tuple(value for value in verified if isinstance(value, FindingReference))
+    if payload["status"] == "partial":
+        if not numeric_fallback or not citations or findings:
+            return None
+        quotes = "\n\n".join(source.quote for source in citations)
+        return ChatAnswer("answer", "I could not verify a numeric value for the requested metric at this commit. "
+                          f"The available evidence states:\n\n{quotes}", citations)
     return ChatAnswer("answer", payload["answer"].strip()[:1600], citations, findings)
 
 
@@ -218,15 +231,16 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
     messages.append(PromptMessage("user", f"Active assessment context: {json.dumps(context)}"))
     messages.append(PromptMessage("user", question))
     budget = ToolLoopBudget(replies=5)
+    numeric_fallback = bool(QUALITATIVE_FALLBACK.search(question) and NUMERIC_QUESTION.search(question))
     payload = parse_model_json(run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget))
-    answer = _chat_answer(payload, tools)
+    answer = _chat_answer(payload, tools, numeric_fallback=numeric_fallback)
     repair_reason = "The response did not match the expected JSON format." if answer is None else ""
     if answer is not None and answer.status == "unverified" and tools.has_chat_references():
         if answer.text == UNVERIFIED_REFERENCES:
             repair_reason = UNVERIFIED_REFERENCES
-        elif answer.text == NO_VERIFIED_ANSWER and QUALITATIVE_FALLBACK.search(question):
-            repair_reason = ("Check whether the evidence supports any requested part. If a number "
-                             "is unverified, answer the supported part with a source and state the limit.")
+        elif answer.text == NO_VERIFIED_ANSWER and numeric_fallback:
+            repair_reason = ("Check whether the evidence supports any requested part. If the number is "
+                             "unverified, use status partial and cite the source for the supported part.")
     if answer is not None and (not repair_reason or not budget.replies):
         return answer
     if not budget.replies:
@@ -237,13 +251,15 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
         "user", f"{repair_reason} Return exactly one JSON object with status, answer, and citations for the question. "
         "Use only the evidence IDs and quotes already provided in this turn. For a finding or a saved quote, "
         "cite its own evidence_id alone. Use a nested ID for a saved quote. "
-        "Do not request tools. Return unverified if the available evidence is insufficient.",
+        "Do not request tools. Return unverified if the available evidence is insufficient."
+        + (" Use status partial with a verbatim source if only the qualitative part can be verified."
+           if numeric_fallback else ""),
     ))
     budget.replies -= 1
     # Keep the definitions available to providers that validate the tool history.
     reply = model.complete(messages, tools=TOOLS)
     if reply.tool_calls:
         return ChatAnswer("unverified", "The model requested additional tool calls during chat response repair.")
-    return _chat_answer(parse_model_json(reply.content), tools) or ChatAnswer(
+    return _chat_answer(parse_model_json(reply.content), tools, numeric_fallback=numeric_fallback) or ChatAnswer(
         "unverified", "The chat response did not match the expected JSON format after one retry.",
     )

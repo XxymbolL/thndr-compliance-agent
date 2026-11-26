@@ -222,6 +222,7 @@ def test_chat_withholds_unverified_answers_and_limits_external_compliance_verdic
 
     model = ScriptedModel([
         ModelReply('{"status":"answer","answer":"Invented result.","citations":[]}'),
+        ModelReply('{"status":"unverified"}'),
         ModelReply('{"status":"out_of_scope","answer":"Unsupported compliance claim."}'),
     ])
     with repo_transport() as transport:
@@ -901,3 +902,87 @@ def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expec
         assert "Gateway timed out" in finding.explanation
     if expected == "PASS":
         assert finding.citations[0].source_url == snapshot.file_url("model-card.md", line=2)
+
+
+@pytest.mark.parametrize("first_reply", ["", "The limitations are documented.", '{"status":"answer","citations":[]}'])
+def test_chat_repairs_bad_format_before_assessment_using_pinned_tool_results(first_reply):
+    from thndr_compliance.agent import EvidenceTools
+    from thndr_compliance.chat import ask
+
+    quote = "Limitations are documented here."
+    reply = {"status": "answer", "answer": quote,
+             "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}]}
+    model = ScriptedModel([
+        call("read_document", {"path": "reports/eval.md"}), ModelReply(first_reply), ModelReply(json.dumps(reply)),
+    ])
+    observed = []
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Where are limitations documented?", on_activity=observed.append)
+
+    assert answer.status == "answer"
+    assert answer.citations[0].source_url == SNAPSHOT.file_url("reports/eval.md", line=1)
+    assert not answer.findings
+    assert len(model.requests) == 3
+    assert len(observed) == 1 and observed == tools.activity
+    replay = model.requests[-1][0]
+    assert any(isinstance(message, ToolResult) and quote in message.content for message in replay)
+    assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in replay)
+
+
+def test_chat_recovery_keeps_assessment_findings_separate_from_source_citations():
+    from thndr_compliance.agent import AssessmentResult, EvidenceTools
+    from thndr_compliance.assessment import assess_security
+    from thndr_compliance.chat import ask
+    from thndr_compliance.github import SECURITY_PATHS
+
+    report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
+    model = ScriptedModel([
+        ModelReply("Unreadable response."),
+        ModelReply('{"status":"answer","answer":"No reporting policy was found.","citations":[{"evidence_id":"finding:0"}]}'),
+    ])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Why did Security fail?", report=report)
+
+    assert answer.status == "answer"
+    assert not answer.citations and not tools.activity
+    assert answer.findings[0].missing_paths == SECURITY_PATHS
+    assert SNAPSHOT.commit_sha in model.requests[-1][0][-3].content
+
+
+@pytest.mark.parametrize(("repair", "expected"), [
+    (ModelReply(""), "JSON"),
+    (GatewayError("Gateway unavailable"), "Gateway unavailable"),
+    (ModelReply('{"status":"answer","answer":"Unsupported.","citations":[{"evidence_id":"file:missing.md"}]}'),
+     "references"),
+    (call("read_document", {"path": "reports/eval.md"}), "additional tool calls"),
+])
+def test_chat_reports_the_reason_when_its_single_repair_is_unsuccessful(repair, expected):
+    from thndr_compliance.agent import EvidenceTools
+    from thndr_compliance.chat import ask
+
+    model = ScriptedModel([ModelReply("No structured output."), repair])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Where are the limitations?")
+
+    assert answer.status == "unverified"
+    assert expected in answer.text
+    assert len(model.requests) == 2
+    assert not tools.activity
+
+
+def test_chat_repair_does_not_exceed_the_turn_budget():
+    from thndr_compliance.agent import EvidenceTools
+    from thndr_compliance.chat import ask
+
+    model = ScriptedModel([call("list_candidate_documents")] * 4 + [ModelReply("Unreadable response.")])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Where are the limitations?")
+
+    assert answer.status == "unverified"
+    assert "model-round limit" in answer.text
+    assert len(model.requests) == 5
+    assert len(tools.activity) == 4

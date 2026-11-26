@@ -368,18 +368,18 @@ def _check_deadline(deadline: float | None) -> None:
 
 
 @dataclass
-class _ToolBudget:
+class ToolLoopBudget:
     replies: int
-    calls: int
+    calls: int = field(default_factory=lambda: MAX_TOOL_CALLS)
 
 
 def run_tool_loop(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, *, first_tool: str | None = None,
     max_rounds: int = MAX_ROUNDS, on_activity: Callable[[ActivityEvent], None] | None = None,
     on_stage: Callable[[str], None] | None = None, deadline: float | None = None,
-    budget: _ToolBudget | None = None,
+    budget: ToolLoopBudget | None = None,
 ) -> str:
-    budget = budget if budget is not None else _ToolBudget(max_rounds + 1, MAX_TOOL_CALLS)
+    budget = budget if budget is not None else ToolLoopBudget(max_rounds + 1)
     while budget.replies:
         _check_deadline(deadline)
         budget.replies -= 1
@@ -526,7 +526,7 @@ def run_assessment(
     decisions = {}
     if model is not None:
         deadline = monotonic() + getattr(model, "assessment_timeout_seconds", DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
-        budget = _ToolBudget(MAX_ROUNDS + 1, MAX_TOOL_CALLS)
+        budget = ToolLoopBudget(MAX_ROUNDS + 1)
         try:
             messages: list[Message] = [
                 PromptMessage("system", ASSESSMENT_PROMPT),
@@ -583,7 +583,7 @@ def _document_decisions(response: dict | None, tools: EvidenceTools) -> dict[str
 
 def _review_document_decisions(
     model: ModelClient, messages: list[Message], response: dict | None, decisions: dict[str, Finding],
-    tools: EvidenceTools, *, budget: _ToolBudget, deadline: float,
+    tools: EvidenceTools, *, budget: ToolLoopBudget, deadline: float,
     on_stage: Callable[[str], None] | None, on_activity: Callable[[ActivityEvent], None] | None,
 ) -> None:
     coverage = tools.review_coverage()

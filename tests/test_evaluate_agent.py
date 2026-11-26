@@ -83,7 +83,7 @@ def test_cli_fails_when_model_judgments_do_not_match_labels(monkeypatch, capsys)
     @contextmanager
     def configured_model():
         facts_and_no_decision = [call("check_repository_facts"), ModelReply("{}")]
-        yield ScriptedModel([*facts_and_no_decision * 6, ModelReply("{}"), ModelReply("{}")])
+        yield ScriptedModel([*facts_and_no_decision * 6, *[ModelReply("{}")] * 4])
 
     monkeypatch.setattr(evaluate_agent, "model_client_from_env", configured_model)
     assert evaluate_agent.main() == 1

@@ -5,7 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from thndr_compliance.agent import (
-    ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, parse_model_json, run_tool_loop,
+    TOOLS, ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, ToolLoopBudget, parse_model_json,
+    run_tool_loop,
 )
 from thndr_compliance.assessment import Citation
 from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage
@@ -17,8 +18,8 @@ found in retrieved documents. Use the active commit and the provided tools. If a
 reuse its verified findings and source IDs. If the user asks for an external compliance verdict
 (such as GDPR, SOC 2, or a general legal certification), use out_of_scope. If evidence is insufficient,
 use unverified. Do not infer absence from ranked search. Return one JSON object with status
-(answer, unverified, or out_of_scope), an answer string, and citations. For status answer, provide at
-least one reference object. To explain a control's decision, use the top-level finding or fact
+(answer, unverified, or out_of_scope), an answer string, and citations. Omit surrounding prose.
+For status answer, provide at least one reference object. To explain a control's decision, use the top-level finding or fact
 evidence_id alone and identify it as a finding. For verbatim evidence attached to a finding, use
 the nested evidence_id. For a searched or read document, give the evidence_id and an exact short quote.
 Use evidence IDs only in the citations array. Name the documents in the answer using readable titles
@@ -42,6 +43,19 @@ class ChatTurn:
     findings: tuple[FindingReference, ...] = ()
 
 
+def _valid_chat_payload(payload: dict | None) -> bool:
+    if payload is None:
+        return False
+    status = payload.get("status")
+    if status in ("unverified", "out_of_scope"):
+        return True
+    text, references = payload.get("answer"), payload.get("citations")
+    return (status == "answer" and isinstance(text, str) and bool(text.strip())
+            and isinstance(references, list) and 1 <= len(references) <= 6
+            and all(isinstance(item, dict) and isinstance(item.get("evidence_id"), str)
+                    and bool(item["evidence_id"].strip()) for item in references))
+
+
 def ask(
     model: ModelClient, tools: EvidenceTools, question: str,
     *, report: AssessmentResult | None = None, history: tuple[ChatTurn, ...] = (),
@@ -63,29 +77,43 @@ def ask(
         messages.extend([PromptMessage("user", turn.question), PromptMessage("assistant", turn.answer)])
     messages.append(PromptMessage("user", f"Active assessment context: {json.dumps(context)}"))
     messages.append(PromptMessage("user", question))
+    budget = ToolLoopBudget(replies=5)
     try:
-        payload = parse_model_json(run_tool_loop(model, messages, tools, max_rounds=4, on_activity=on_activity)) or {}
+        payload = parse_model_json(run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget))
+        if not _valid_chat_payload(payload):
+            if not budget.replies:
+                return ChatAnswer("unverified", "The chat response did not match the expected JSON format, "
+                                  "and the model-round limit was reached.")
+            messages.pop()
+            messages.append(PromptMessage(
+                "user", "Return exactly one JSON object with status, answer, and citations for the question. "
+                "Use only the evidence IDs and quotes already provided in this turn. "
+                "Do not request tools. Return unverified if the available evidence is insufficient.",
+            ))
+            budget.replies -= 1
+            # Keep the definitions available to providers that validate the tool history.
+            reply = model.complete(messages, tools=TOOLS)
+            if reply.tool_calls:
+                return ChatAnswer("unverified", "The model requested additional tool calls during chat response repair.")
+            payload = parse_model_json(reply.content)
+            if not _valid_chat_payload(payload):
+                return ChatAnswer("unverified", "The chat response did not match the expected JSON format after one retry.")
     except GatewayError as error:
         return ChatAnswer("unverified", str(error))
 
-    if payload.get("status") == "out_of_scope":
+    if payload["status"] == "out_of_scope":
         return ChatAnswer(
             "out_of_scope",
             "This assessment only covers the five repository controls. I can explain those controls "
             "or answer factual questions about the selected repository.",
         )
-    text = payload.get("answer")
-    raw = payload.get("citations")
-    if (
-        payload.get("status") == "answer" and isinstance(text, str) and text.strip()
-        and isinstance(raw, list) and 1 <= len(raw) <= 6
-    ):
-        verified = tuple(dict.fromkeys(tools.finding_reference(value) or tools.citation(value) for value in raw))
-        if None not in verified:
-            citations = tuple(value for value in verified if isinstance(value, Citation))
-            findings = tuple(value for value in verified if isinstance(value, FindingReference))
-            return ChatAnswer("answer", text.strip()[:1600], citations, findings)
-    return ChatAnswer(
-        "unverified",
-        "I could not verify an answer from evidence at this commit. Try asking about a specific document or control.",
-    )
+    if payload["status"] == "unverified":
+        return ChatAnswer("unverified", "I could not verify an answer from evidence at this commit.")
+    verified = tuple(dict.fromkeys(
+        tools.finding_reference(value) or tools.citation(value) for value in payload["citations"]
+    ))
+    if None in verified:
+        return ChatAnswer("unverified", "The model's source references could not be verified at this commit.")
+    citations = tuple(value for value in verified if isinstance(value, Citation))
+    findings = tuple(value for value in verified if isinstance(value, FindingReference))
+    return ChatAnswer("answer", payload["answer"].strip()[:1600], citations, findings)

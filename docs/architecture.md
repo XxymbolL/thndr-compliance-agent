@@ -77,7 +77,7 @@ sequenceDiagram
 
 If the application cannot resolve the repository and commit, it stops with a repository access error. A document retrieval error after that point affects only the controls that depend on the missing evidence. The objective checks complete before the first model turn, so their results are available if the model review stops. The model selects which documents to inspect through the evidence tools.
 
-A follow-up uses the stored report, recent conversation, and available evidence for the active commit. If more evidence is needed, the model can call the same read-only tools. A question sent before an assessment initializes the same type of snapshot on its first turn.
+Chat answers clear requests for published statuses, evidence, and remediation directly from the stored assessment. Other questions use the stored report, recent conversation, and the read-only tools for the active commit. The model can cite a saved finding, a typed quote from that finding, or a new document excerpt. A question sent before an assessment initializes the same type of snapshot on its first turn.
 
 ## Module responsibilities
 

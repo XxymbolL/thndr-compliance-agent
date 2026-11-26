@@ -71,7 +71,9 @@ The app checks README, licensing, and repository security policy first and inclu
 
 When the agent's proposed status conflicts with an objective check, the finding and both exports show an **Agent review** note with the proposed status and the rubric's reason for retaining the published one.
 
-Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** to see retrieval steps and **Sources** for verbatim excerpts. A follow-up such as “Why did Security fail?” can cite **Assessment findings**, which shows the status, explanation, and checked paths. Chat can ask once for a correction when the reply has an invalid format or its references need repair. The correction reuses evidence from that turn. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available.
+Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** for retrieval steps and **Sources** for verbatim excerpts. Questions such as “Why did Security fail?”, “What SPDX license did the report find?”, and “List all five statuses” can use the saved assessment without a model request. **Assessment findings** shows the published status, explanation, and checked paths where applicable.
+
+For questions that need more evidence, the model can retrieve files at the same commit. If a requested number cannot be verified, chat can still cite a supported qualitative statement. One correction can reuse the evidence from a turn when the response format, references, or supported partial answer need repair. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available.
 
 ## Controls
 
@@ -138,6 +140,12 @@ The final live run with `deepseek-v4.1-flash` passed all eight labeled cases. It
 | Rate-limited model-card read | Model Documentation `UNKNOWN` with the blocked file named and AI Transparency `PASS` with pinned README citations |
 | Question before assessment | `answer` with a pinned model-card citation |
 | Certification outside the rubric | `out_of_scope` |
+
+### Whisper reviewer chat verification
+
+On 2026-11-26, all ten reviewer questions passed in one Chrome session at Whisper commit `86098128c0b4f24f0e2aa2994de830614b474227`. The live model was `deepseek-v4.1-flash` through OmniRoute. The check covered the README quote, SPDX license, model-card type, separate intended-use and limitation citations, Security paths and actions, report summary, qualitative hallucination evidence, out-of-scope certification, and retest at a new commit. The original Markdown download was byte-for-byte unchanged after the chat.
+
+Offline tests exercise the same report questions with an unavailable gateway, validate typed and conflicting references, and verify that chat can return a supported qualitative answer when a requested number is unavailable.
 
 ### Historical OmniRoute runs
 

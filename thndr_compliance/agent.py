@@ -66,9 +66,13 @@ labeled Model Card in the README. A concise statement in that card describing th
 architecture, capabilities, or task is sufficient. Assess intended use and limitations separately
 under AI Transparency. A model description outside an identifiable card does not suffice.
 Cite descriptive prose from the card itself. Headings, badges, and links do not describe the model.
-For AI Transparency, a specific intended use and a concrete limitation can come from different files.
-Verify that each quote directly supports its assigned kind. A version, author, feature, or constraint
-of a supporting tool is not a limitation of the model. When either claim lacks support, do not pass it.
+For AI Transparency, first select a quote for the intended use and a quote for a concrete limitation.
+They can come from different files. For each quote, check what it actually describes before assigning
+a status. A limitation quote must state a constraint on the model's behavior, reliability, or scope
+of use. Statements only about how a benchmark measures, formats, or presents results describe the
+benchmark, even if they appear in the model card. A supporting tool constraint qualifies only if
+the quote itself states how it constrains the model or its use. When either claim lacks direct
+support, return FAIL after complete review or UNKNOWN when review is incomplete.
 Use search or list to find evidence, then read relevant documents. Before assigning FAIL to either
 document control, call list_candidate_documents and use read_document on every listed candidate
 you have not read in full, including the README. The supplied facts and search excerpts do not count as

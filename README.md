@@ -2,6 +2,8 @@
 
 Assess a public GitHub repository against five AI governance controls and ask questions about the evidence. The app uses GitHub REST to read files at a pinned commit and an LLM to select evidence tools and evaluate model documentation. Each finding includes a status, a reason, and a source or coverage note where applicable.
 
+[Run locally](#run-locally) · [Whisper report](#whisper-report) · [Demo](#demo)
+
 ## Run locally
 
 Run the setup from the repository root with Python 3.11 or later. The example uses `python3.11`. You can use `python3` if `python3 --version` reports a supported version.
@@ -47,6 +49,18 @@ ASSESSMENT_TIMEOUT_SECONDS=600
 
 `LLM_TIMEOUT_SECONDS` controls how long a model call can wait for network I/O. Connection setup is capped at 45 seconds. `ASSESSMENT_TIMEOUT_SECONDS` controls how long an assessment can start new model turns and tools. Calls in progress keep their transport timeouts. If the gateway reports a timeout such as HTTP 504 or 524, check its upstream timeout separately.
 
+## Whisper report
+
+The included assessment used OmniRoute with model ID `mac`. It found **4 PASS and 1 FAIL** at commit `86098128c0b4f24f0e2aa2994de830614b474227`. The Security finding records the three checked paths for an in-repository reporting policy.
+
+[Download PDF](reports/whisper.pdf) · [Read Markdown](reports/whisper.md)
+
+## Demo
+
+The follow-up shows the tool activity and a citation about hallucinations at the same commit as the included report.
+
+[Assessment screenshot](demo/whisper-assessment.png) · [Chat screenshot](demo/whisper-follow-up.png)
+
 ## Assess a repository
 
 Enter `https://github.com/openai/whisper` at the top of the workspace and select **Run assessment**. The page shows when it is waiting for the model and which evidence tools have finished. Select **Model Documentation** and open a source link at the assessed commit. Use **Download Markdown report** or **Download PDF** to save the assessment. The repository toolbar displays the default branch and pinned commit across workspace pages.
@@ -57,16 +71,7 @@ If the provider returns an unreadable assessment response, the agent asks once f
 
 When the agent's proposed status conflicts with an objective check, the finding and both exports show an **Agent review** note with the proposed status and the rubric's reason for retaining the published one.
 
-Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** to see the retrieval steps and **Sources** to inspect the verbatim excerpts. A follow-up such as “Why did Security fail?” can cite **Assessment findings**, which shows the status, explanation, and checked paths. Chat uses the active repository and commit, along with findings and recent messages from that session. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval for the current commit.
-
-## Whisper demo
-
-The live run used OmniRoute with model ID `mac`. It found **4 PASS and 1 FAIL** at commit `86098128c0b4f24f0e2aa2994de830614b474227`. The Security finding records the three checked paths for an in-repository reporting policy. The follow-up used the same commit and cites the Whisper model card on hallucinations.
-
-- [Whisper report (Markdown)](reports/whisper.md)
-- [Whisper report (PDF)](reports/whisper.pdf)
-- [Assessment screenshot](demo/whisper-assessment.png)
-- [Follow-up screenshot](demo/whisper-follow-up.png)
+Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** to see retrieval steps and **Sources** for verbatim excerpts. A follow-up such as “Why did Security fail?” can cite **Assessment findings**, which shows the status, explanation, and checked paths. Chat can ask once for a correction when the reply has an invalid format or its references need repair. The correction reuses evidence from that turn. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available.
 
 ## Controls
 
@@ -113,24 +118,20 @@ Configure the model and run the command from the repository root. [Local setup](
 python -m scripts.evaluate_agent
 ```
 
-The command runs the production assessment and chat workflows with the configured model and mock GitHub responses at a fixed commit. It checks all five assessment statuses, the coverage behind negative or blocked findings, and whether citations quote the labeled evidence at that commit. Chat checks cover a factual answer before assessment and a certification request outside the rubric. A mismatch or gateway failure exits with status 1. The offline pytest suite checks the runner with scripted model responses. [Labeled cases](tests/fixtures/agent.json)
+The command runs the production assessment and chat workflows with the configured model and mock GitHub responses at a fixed commit. It checks statuses, coverage, and citations. The summary reports the model and counts cases that passed, completed with a mismatch, were interrupted by a gateway error, or were skipped. A mismatch or interrupted verification exits with status 1. [Labeled cases](tests/fixtures/agent.json)
 
-The baseline below passed **8 of 8 cases** through OmniRoute with model ID `mac`. A repeat returned `UNKNOWN` for two expected negative findings, on the bare-heading and irrelevant-limitation cases.
+### Latest checkout verification
 
-Two live runs of the five-control review on 2026-11-25 used the same OmniRoute configuration. Both exited with status 1 and reported **0 of 8 cases passed** after the gateway returned a connection or timeout error.
+On 2026-11-26, a clean Python 3.11 checkout passed 154 tests and the live tool-call check via OmniRoute with model ID `auto`. Chrome opened evidence from both report formats. The first Whisper session returned four `PASS` and one `FAIL`. The second returned two `PASS`, one `FAIL`, and two `UNKNOWN` after the model missed the required facts tool. The `openai/tiktoken` smoke test returned two `PASS`, one `FAIL`, and two `UNKNOWN`.
 
-| Cases | Outcome in both five-control review runs |
-| --- | --- |
-| `complete-model-card` | Documentation and Licensing `PASS`, Security `FAIL`. Both document controls returned `UNKNOWN` because the gateway did not return a judgment. |
-| `readme-model-card`, `bare-model-card-heading`, `link-only-model-card`, `irrelevant-authentic-limitation`, `rate-limited-model-card`, `question-before-assessment`, `certification-outside-rubric` | Skipped after the first gateway error. |
+Live question-first chat opened a pinned model-card citation. The Security follow-up first returned an unverifiable reference, and a later live attempt hit HTTP 503. A controlled Chrome run verified both recovery paths and confirmed that the follow-up appeared under **Assessment findings**. The direct OpenAI dry run still requires a direct API key.
 
-| Case | Baseline result |
-| --- | --- |
-| Dedicated model card | Model Documentation and AI Transparency both `PASS` with verified evidence. |
-| README model card with a vague limitation | Model Documentation `PASS` with a README citation. AI Transparency `FAIL` after full review. |
-| Bare model card heading | Model Documentation and AI Transparency both `FAIL` after full review. |
-| Link-only model card | Model Documentation and AI Transparency both `FAIL` after full review. |
-| Authentic but irrelevant limitation | Model Documentation `PASS`. AI Transparency `FAIL` after full review because the fixture constrains the benchmark viewer. |
-| Rate-limited model card | Model Documentation `UNKNOWN`, with the blocked file recorded. AI Transparency `PASS` with README citations. |
-| Factual question before assessment | `answer` identified overlapping speakers and cited the model card at the pinned commit. |
-| Certification outside the rubric | `out_of_scope`. |
+### Historical OmniRoute runs
+
+| Run | Model | Passed | Mismatched | Gateway-blocked | Skipped |
+| --- | --- | --- | --- | --- | --- |
+| Baseline | `mac` | 8 | 0 | 0 | 0 |
+| Baseline repeat | `mac` | 6 | 2 | 0 | 0 |
+| Five-control review on 2026-11-25, two runs with the same result | `mac` | 0 | 0 | 1 | 7 |
+
+The repeat returned `UNKNOWN` for the bare-heading and irrelevant-limitation cases. In both five-control review runs, the gateway stopped the first case after its three objective checks completed.

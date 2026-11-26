@@ -53,6 +53,8 @@ Enter `https://github.com/openai/whisper` at the top of the workspace and select
 
 If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. Both report formats preserve the commit, findings, and evidence coverage from the run that produced them.
 
+If the provider returns an unreadable assessment response, the agent asks once for a valid JSON judgment using the evidence already collected. If the response stays unreadable, the affected controls explain the format error.
+
 When the agent's proposed status conflicts with an objective check, the finding and both exports show an **Agent review** note with the proposed status and the rubric's reason for retaining the published one.
 
 Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** to see the retrieval steps and **Sources** to inspect the verbatim excerpts. A follow-up such as “Why did Security fail?” can cite **Assessment findings**, which shows the status, explanation, and checked paths. Chat uses the active repository and commit, along with findings and recent messages from that session. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available. **Activity** shows model tool calls and any fallback retrieval for the current commit.

@@ -30,6 +30,9 @@ STATUSES = ("PASS", "FAIL", "UNKNOWN")
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
 CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.)[^\s>]+>?")
+JSON_FENCE = re.compile(r"^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", re.I | re.M | re.S)
+JSON_START = re.compile(r"^[ \t]*(?=\{)", re.M)
+UNREADABLE_JSON = "The model's assessment response did not contain a single valid JSON object."
 
 TOOLS = (
     Tool(FACTS, "Check README, license, and repository security policy at the assessed commit.",
@@ -68,7 +71,8 @@ document control, call list_candidate_documents and use read_document on every l
 you have not read in full, including the README. The facts tool and search excerpts do not count as
 full reads. If all candidates cannot be read in full, use UNKNOWN for any unsupported control.
 Return a single JSON object with keys documentation, licensing, model_documentation, ai_transparency,
-and security. If asked for a final review of specific controls, return only those keys.
+and security. Omit prose and Markdown around the JSON. If asked for a final review of specific
+controls, return only those keys.
 Each value is an object with status (PASS, FAIL, or UNKNOWN), explanation (a concise string),
 and citations (an array of objects with evidence_id, quote, and kind). Use exact nonempty substrings
 from tool results and give an appropriate kind: model_card, intended_use, or limitation.
@@ -412,15 +416,45 @@ def run_tool_loop(
     raise GatewayError(f"The model reached its {limit} limit before returning an answer.")
 
 
-def parse_model_json(text: str) -> dict:
+def parse_model_json(text: str) -> dict | None:
+    """Read a single model object while rejecting malformed or competing payloads."""
     text = text.strip()
-    if text.startswith("```") and text.endswith("```"):
-        text = text.partition("\n")[2][:-3].strip()
+    if text.startswith("<think>"):
+        _, closed, text = text.partition("</think>")
+        if not closed:
+            return None
+        text = text.lstrip()
+
+    fences = list(JSON_FENCE.finditer(text))
+    if fences:
+        if len(fences) != 1:
+            return None
+        fence, = fences
+        envelope = text[:fence.start()] + text[fence.end():]
+        if envelope.lstrip().startswith("[") or any(marker in envelope for marker in ("{", "}", "```")):
+            return None
+        text = fence[1].strip()
+        try:
+            value = json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    start = JSON_START.search(text)
+    if start is None:
+        return None
+    prefix = text[:start.start()]
+    if prefix.startswith("[") or any(marker in prefix for marker in ("{", "}", "```")):
+        return None
     try:
-        result = json.loads(text)
+        value, end = json.JSONDecoder().raw_decode(text, start.end())
     except (ValueError, RecursionError):
-        return {}
-    return result if isinstance(result, dict) else {}
+        return None
+    suffix = text[end:]
+    trailing = suffix.lstrip()
+    if trailing and ("\n" not in suffix[:len(suffix) - len(trailing)] or trailing.startswith((",", "]", ":"))):
+        return None
+    return value if not any(marker in trailing for marker in ("{", "}", "```")) else None
 
 
 def _document_gap(required: set[str], cited_kinds: set[str | None]) -> str:
@@ -433,17 +467,18 @@ def _document_gap(required: set[str], cited_kinds: set[str | None]) -> str:
     return "Full review did not establish both a specific intended use and a concrete limitation."
 
 
+def _unresolved_document(reason: str, coverage: ReviewCoverage) -> Finding:
+    if not coverage.complete:
+        reason += f" {coverage.blocker()}"
+    return Finding("UNKNOWN", reason, remediation="Retry the assessment at this commit.")
+
+
 def _document_finding(
     judgment: object, required: set[str], remediation: str, tools: EvidenceTools
 ) -> Finding:
     coverage = tools.review_coverage()
-    def unknown(reason: str) -> Finding:
-        if not coverage.complete:
-            reason += f" {coverage.blocker()}"
-        return Finding("UNKNOWN", reason, remediation="Retry the assessment at this commit.")
-
     if not isinstance(judgment, dict):
-        return unknown("The model did not return a valid judgment for this control.")
+        return _unresolved_document("The model did not return a valid judgment for this control.", coverage)
     status = judgment.get("status")
     explanation = judgment.get("explanation")
     raw_citations = judgment.get("citations")
@@ -453,11 +488,11 @@ def _document_finding(
         or any(not isinstance(value, dict) or not isinstance(value.get("kind"), str)
                or value["kind"] not in required for value in raw_citations)
     ):
-        return unknown("The model returned a malformed judgment for this control.")
+        return _unresolved_document("The model returned a malformed judgment for this control.", coverage)
     citations = [tools.citation(value) for value in raw_citations]
     verified = tuple(citation for citation in citations if citation is not None)
     if len(verified) != len(citations):
-        return unknown("The model's citations did not verify the required evidence.")
+        return _unresolved_document("The model's citations did not verify the required evidence.", coverage)
     kinds = {citation.kind for citation in verified}
     if status == "PASS" and required <= kinds:
         return Finding("PASS", explanation.strip()[:500], verified[0].source_url, verified[0].quote, citations=verified)
@@ -469,7 +504,7 @@ def _document_finding(
     reason = "The model's citations did not verify the required evidence." if status == "PASS" else (
         "The available evidence did not support a verified judgment."
     )
-    return unknown(reason)
+    return _unresolved_document(reason, coverage)
 
 
 def run_assessment(
@@ -519,7 +554,7 @@ def run_assessment(
         for key, name, criterion, _, _ in CONTROL_DEFINITIONS
     )
     documentation, licensing, security = (
-        (name, criterion, _review_objective(finding, response.get(OBJECTIVE_KEYS[name])))
+        (name, criterion, _review_objective(finding, (response or {}).get(OBJECTIVE_KEYS[name])))
         for name, criterion, finding in facts
     )
     return AssessmentResult(snapshot, (documentation, licensing, *document_controls, security),
@@ -535,13 +570,16 @@ def _review_objective(finding: Finding, proposal: object) -> Finding:
     ))
 
 
-def _document_decisions(response: dict, tools: EvidenceTools) -> dict[str, Finding]:
+def _document_decisions(response: dict | None, tools: EvidenceTools) -> dict[str, Finding]:
+    if response is None:
+        finding = _unresolved_document(UNREADABLE_JSON, tools.review_coverage())
+        return {key: finding for key, _, _, _, _ in CONTROL_DEFINITIONS}
     return {key: _document_finding(response.get(key), required, remediation, tools)
             for key, _, _, required, remediation in CONTROL_DEFINITIONS}
 
 
 def _review_document_decisions(
-    model: ModelClient, messages: list[Message], response: dict, decisions: dict[str, Finding],
+    model: ModelClient, messages: list[Message], response: dict | None, decisions: dict[str, Finding],
     tools: EvidenceTools, *, budget: _ToolBudget, deadline: float,
     on_stage: Callable[[str], None] | None, on_activity: Callable[[ActivityEvent], None] | None,
 ) -> None:
@@ -550,6 +588,9 @@ def _review_document_decisions(
     can_extend = tools.can_extend_review(pending, coverage)
     targets = {}
     for key, finding in decisions.items():
+        if response is None:
+            targets[key] = finding.explanation
+            continue
         if finding.status != "UNKNOWN" or key not in response:
             continue
         proposal = response[key]
@@ -558,10 +599,14 @@ def _review_document_decisions(
             targets[key] = finding.explanation
     if not targets:
         return
+    if response is None:
+        # An empty assistant message is invalid on some providers. Keep the tool results for the retry.
+        messages.pop()
     messages.append(PromptMessage(
         "user", "Review only the unresolved controls in the JSON below. Use existing evidence, "
         "and when additional review is possible, read the remaining files in a batch. If discovery "
-        "is still needed, list candidates first. Return corrected judgments for the requested controls. "
+        "is still needed, list candidates first. Return exactly one JSON object with corrected judgments "
+        "for the requested controls. Do not wrap it in prose or code fences. "
         "Return UNKNOWN when blocked and use an empty citations array for a documented absence.\n"
         + json.dumps({"commit": tools.snapshot.commit_sha, "controls": targets,
                       "additional_review_possible": can_extend, "remaining_files": pending[:100]}),
@@ -573,12 +618,14 @@ def _review_document_decisions(
     except GatewayError as error:
         coverage = tools.review_coverage()
         blocker = f" {coverage.blocker()}" if not coverage.complete else ""
+        initial_failure = f"{UNREADABLE_JSON} " if response is None else ""
         for key in targets:
-            decisions[key] = replace(decisions[key], explanation=f"Final review stopped: {error}{blocker}")
+            decisions[key] = replace(decisions[key],
+                                     explanation=f"{initial_failure}Final review stopped: {error}{blocker}")
         return
     corrected = _document_decisions(revised, tools)
     for key in targets:
-        if key in revised:
+        if revised is None or key in revised:
             decisions[key] = corrected[key]
         else:
             coverage = tools.review_coverage()

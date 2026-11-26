@@ -770,3 +770,73 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
         assert result.coverage.partial == ("docs/guide.md",)
     else:
         assert result.coverage.complete
+
+
+@pytest.mark.parametrize("final_reply", ["A model card is present.", ""])
+@pytest.mark.parametrize("repair", ["valid", "invalid", "timeout"])
+def test_assessment_recovers_unreadable_final_reply_using_existing_evidence(final_reply, repair):
+    quote = "A speech recognition model trained to transcribe audio."
+    fixed = {
+        "model_documentation": {
+            "status": "PASS", "explanation": "The model card describes the model.",
+            "citations": [{"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": quote}],
+        },
+        "ai_transparency": {"status": "UNKNOWN", "explanation": "The limitation is unverified.", "citations": []},
+    }
+    if repair == "timeout":
+        follow_up = GatewayError("The LLM API request timed out.")
+    else:
+        follow_up = ModelReply(json.dumps(fixed) if repair == "valid" else "The results are above.")
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        call("read_document", {"path": "models/model_card.md"}),
+        ModelReply(final_reply),
+        follow_up,
+    ])
+    with repo_transport(objective=True, extra_documents={"models/model_card.md": quote}) as transport:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    findings = {title: finding for title, _, finding in result.controls}
+    assert len(model.requests) == 4
+    repair_request = model.requests[-1][0]
+    assert any(isinstance(message, ToolResult) and quote in message.content for message in repair_request)
+    assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in repair_request)
+    assert SNAPSHOT.commit_sha in repair_request[-1].content
+    assert findings["Documentation"].status == "PASS"
+    assert findings["Security"].status == "FAIL"
+    if repair == "valid":
+        assert findings["Model Documentation"].status == "PASS"
+        assert findings["Model Documentation"].source_url == SNAPSHOT.file_url("models/model_card.md", line=1)
+    else:
+        assert findings["Model Documentation"].status == "UNKNOWN"
+        assert "JSON" in findings["Model Documentation"].explanation
+        assert "JSON" in findings["AI Transparency"].explanation
+        if repair == "timeout":
+            assert "timed out" in findings["AI Transparency"].explanation
+
+
+@pytest.mark.parametrize("wrapped", [
+    '{"status":"answer"}',
+    '```json\n{"status":"answer"}\n```',
+    'Here is the assessment.\n\n```json\n{"status":"answer"}\n```\n',
+    'Here is the assessment.\n{"status":"answer"}\nEnd of assessment.',
+    '<think>Draft {"status":"unverified"}</think>\n{"status":"answer"}',
+])
+def test_model_json_accepts_one_complete_object_in_supported_wrappers(wrapped):
+    from thndr_compliance.agent import parse_model_json
+
+    assert parse_model_json(wrapped) == {"status": "answer"}
+
+
+@pytest.mark.parametrize("invalid", [
+    '{"status":"answer"',
+    '{"status":"answer"},',
+    'Here is a draft.\n{"status":"answer"}\n{"status":"unverified"}',
+    '```json\n{"status":"answer"}\n```\n```json\n{"status":"unverified"}\n```',
+    '[\n{"status":"answer"}\n]',
+    '<think>\n{"status":"answer"}',
+])
+def test_model_json_rejects_incomplete_and_ambiguous_replies(invalid):
+    from thndr_compliance.agent import parse_model_json
+
+    assert parse_model_json(invalid) is None

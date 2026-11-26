@@ -64,7 +64,7 @@ def ask(
     messages.append(PromptMessage("user", f"Active assessment context: {json.dumps(context)}"))
     messages.append(PromptMessage("user", question))
     try:
-        payload = parse_model_json(run_tool_loop(model, messages, tools, max_rounds=4, on_activity=on_activity))
+        payload = parse_model_json(run_tool_loop(model, messages, tools, max_rounds=4, on_activity=on_activity)) or {}
     except GatewayError as error:
         return ChatAnswer("unverified", str(error))
 

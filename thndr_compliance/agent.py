@@ -606,8 +606,11 @@ def _document_decisions(response: dict | None, tools: EvidenceTools) -> dict[str
     if response is None:
         finding = _unresolved_document(UNREADABLE_JSON, tools.review_coverage())
         return {key: finding for key, _, _, _, _ in CONTROL_DEFINITIONS}
-    return {key: _document_finding(response.get(key), required, remediation, tools)
-            for key, _, _, required, remediation in CONTROL_DEFINITIONS}
+    return {
+        key: (_document_finding(response[key], required, remediation, tools) if key in response else
+              _unresolved_document(f"The model omitted the {name} judgment.", tools.review_coverage()))
+        for key, name, _, required, remediation in CONTROL_DEFINITIONS
+    }
 
 
 def _review_document_decisions(
@@ -620,10 +623,10 @@ def _review_document_decisions(
     can_extend = tools.can_extend_review(pending, coverage)
     targets = {}
     for key, finding in decisions.items():
-        if response is None:
+        if response is None or key not in response:
             targets[key] = finding.explanation
             continue
-        if finding.status != "UNKNOWN" or key not in response:
+        if finding.status != "UNKNOWN":
             continue
         proposal = response[key]
         status = proposal.get("status") if isinstance(proposal, dict) else None
@@ -656,18 +659,22 @@ def _review_document_decisions(
             initial_failure = ""
             if response is None:
                 initial_failure = f"{UNREADABLE_JSON} "
-            elif targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE)):
+            elif key not in response or targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE)):
                 initial_failure = f"{targets[key]} "
             decisions[key] = replace(decisions[key],
                                      explanation=f"{initial_failure}Final review stopped: {error}{blocker}")
         return
     corrected = _document_decisions(revised, tools)
     coverage = tools.review_coverage()
-    for key in targets:
-        if revised is None or key in revised:
-            finding = corrected[key]
+    for key, name, _, _, _ in CONTROL_DEFINITIONS:
+        if key not in targets:
+            continue
+        if revised is None:
+            finding = _unresolved_document(f"The final review for {name} did not return valid JSON.", coverage)
+        elif key not in revised:
+            finding = _unresolved_document(f"The final review omitted the {name} judgment.", coverage)
         else:
-            finding = _unresolved_document("The final review returned no judgment.", coverage)
+            finding = corrected[key]
         if (finding.status == "UNKNOWN" and targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE))
                 and not finding.explanation.startswith(targets[key])):
             finding = replace(finding, explanation=f"{targets[key]} {finding.explanation}")

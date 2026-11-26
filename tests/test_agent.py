@@ -127,6 +127,7 @@ def test_rejected_tool_and_complete_review_are_recorded():
                 "kind": "intended_use", "evidence_id": "file:examples/inference.md", "quote": "Transcription examples.",
             }]},
         })),
+        ModelReply("{}"),
     ])
 
     with repo_transport(objective=True) as transport:
@@ -348,6 +349,7 @@ def test_a_substantive_readme_model_card_can_pass():
                 "citations": [{"kind": "model_card", "evidence_id": "file:README.md", "quote": quote}],
             },
         })),
+        ModelReply("{}"),
     ])
     with repo_transport(objective=True, extra_documents={"README.md": f"# Demo\n\n## Model Card\n\n{quote}"}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -368,6 +370,7 @@ def test_a_bare_model_card_heading_fails_only_after_complete_review():
         ModelReply(json.dumps({
             "model_documentation": {"status": "FAIL", "explanation": "Only headings.", "citations": []},
         })),
+        ModelReply("{}"),
     ])
     documents = {"README.md": "## Model Card", "models/model_card.md": "# Model Card"}
     with repo_transport(objective=True, extra_documents=documents) as transport:
@@ -420,6 +423,7 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
         model = ScriptedModel([
             call("read_document", {"path": "model-card.md"}),
             ModelReply(json.dumps({"model_documentation": judgment})),
+            ModelReply("{}"),
         ])
         result = run_assessment(github, SNAPSHOT, model, tools=tools)
         results.append(result)
@@ -529,6 +533,7 @@ def test_unknown_finding_names_truncated_discovery():
     model = ScriptedModel([
         call("list_candidate_documents"),
         ModelReply('{"model_documentation":{"status":"UNKNOWN","citations":[]}}'),
+        ModelReply("{}"),
     ])
     with repo_transport(truncated=True, objective=True) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -542,6 +547,7 @@ def test_truncated_payload_counts_as_partial_review(monkeypatch):
     model = ScriptedModel([
         call("read_document", {"path": "models/model_card.md"}),
         ModelReply('{"model_documentation":{"status":"FAIL","citations":[]}}'),
+        ModelReply("{}"),
     ])
     with repo_transport(objective=True) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -654,6 +660,7 @@ def test_conflicting_agent_proposals_are_recorded_without_replacing_objective_re
             key: {"status": status, "explanation": "Untrusted claim.", "citations": []}
             for key, status in {"documentation": "PASS", "licensing": "FAIL", "security": "PASS"}.items()
         })),
+        ModelReply("{}"),
     ])
     with repo_transport(objective=True, extra_documents={"README.md": " \n"}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -669,7 +676,7 @@ def test_conflicting_agent_proposals_are_recorded_without_replacing_objective_re
         assert "Untrusted claim" not in finding.review_note
     assert findings["Licensing"].source_url == SNAPSHOT.file_url("LICENSE")
     assert len(findings["Security"].missing_paths) == 3
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2
 
 
 @pytest.mark.parametrize("scenario", [
@@ -1026,3 +1033,51 @@ def test_unlinked_limitations_file_blocks_absence_and_can_support_pass(recovered
         assert finding.citations[-1].source_url == SNAPSHOT.file_url("LIMITATIONS.md", line=1)
     else:
         assert "LIMITATIONS.md" in finding.explanation and "HTTP 503" in finding.explanation
+
+
+def test_empty_json_requests_both_missing_document_judgments():
+    model = ScriptedModel([ModelReply("{}"), ModelReply("{}")])
+    with repo_transport(objective=True) as transport:
+        report = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    assert len(model.requests) == 2
+    repair = json.loads(model.requests[-1][0][-1].content.split("\n", 1)[1])
+    assert set(repair["controls"]) == {"model_documentation", "ai_transparency"}
+    for name, _, finding in report.controls:
+        if name in {"Model Documentation", "AI Transparency"}:
+            assert finding.status == "UNKNOWN" and name in finding.explanation
+    assert [finding.status for _, _, finding in report.controls] == ["PASS", "PASS", "UNKNOWN", "UNKNOWN", "FAIL"]
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_missing_document_judgment_is_retried_without_replacing_a_valid_sibling(recovered):
+    quote = "The model transcribes speech for interview researchers."
+    limitation = "Accuracy declines when two speakers overlap."
+    card = "models/model_card.md"
+    valid = {"status": "PASS", "explanation": "Description verified.", "citations": [
+        {"kind": "model_card", "evidence_id": f"file:{card}", "quote": quote},
+    ]}
+    corrective = {"status": "PASS", "explanation": "Use and limitation verified.", "citations": [
+        {"kind": "intended_use", "evidence_id": f"file:{card}", "quote": quote},
+        {"kind": "limitation", "evidence_id": f"file:{card}", "quote": limitation},
+    ]}
+    model = ScriptedModel([
+        call("read_document", {"path": card}),
+        ModelReply(json.dumps({"model_documentation": valid})),
+        ModelReply(json.dumps({
+            "model_documentation": {"status": "UNKNOWN"},
+            **({"ai_transparency": corrective} if recovered else {}),
+        })),
+    ])
+    with repo_transport(objective=True, extra_documents={card: quote + "\n" + limitation}) as transport:
+        report = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    assert len(model.requests) == 3
+    repair = json.loads(model.requests[-1][0][-1].content.split("\n", 1)[1])
+    assert set(repair["controls"]) == {"ai_transparency"}
+    findings = {name: finding for name, _, finding in report.controls}
+    assert findings["Model Documentation"].status == "PASS"
+    transparency = findings["AI Transparency"]
+    assert transparency.status == ("PASS" if recovered else "UNKNOWN")
+    if not recovered:
+        assert "AI Transparency" in transparency.explanation

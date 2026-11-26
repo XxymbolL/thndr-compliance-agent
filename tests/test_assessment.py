@@ -204,6 +204,7 @@ def test_agent_review_is_the_same_in_assessment_markdown_and_pdf(monkeypatch):
     def fake_model():
         yield ScriptedModel([
             ModelReply('{"documentation":{"status":"PASS"},"licensing":{"status":"FAIL"},"security":{"status":"PASS"}}'),
+            ModelReply("{}"),
         ])
 
     monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github_client)

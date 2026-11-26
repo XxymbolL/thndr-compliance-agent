@@ -122,9 +122,22 @@ The command runs the production assessment and chat workflows with the configure
 
 ### Latest checkout verification
 
-On 2026-11-26, a clean Python 3.11 checkout passed 154 tests and the live tool-call check via OmniRoute with model ID `auto`. Chrome opened evidence from both report formats. The first Whisper session returned four `PASS` and one `FAIL`. The second returned two `PASS`, one `FAIL`, and two `UNKNOWN` after the model missed the required facts tool. The `openai/tiktoken` smoke test returned two `PASS`, one `FAIL`, and two `UNKNOWN`.
+On 2026-11-26, a clean Python 3.11 checkout passed 165 tests. The configured OmniRoute model `deepseek-v4.1-flash` passed the live tool-call check. Two fresh Chrome sessions assessed Whisper at the commit shown above with four `PASS` and one `FAIL`. Both downloads were checked against the browser for matching results, assessment time, commit, and source destinations.
 
-Live question-first chat opened a pinned model-card citation. The Security follow-up first returned an unverifiable reference, and a later live attempt hit HTTP 503. A controlled Chrome run verified both recovery paths and confirmed that the follow-up appeared under **Assessment findings**. The direct OpenAI dry run still requires a direct API key.
+Chrome also verified a question before assessment with a pinned model-card citation and a follow-up that cited the Security assessment finding. The second repository, `openai/tiktoken`, completed with two `PASS` and three `FAIL`. In a controlled Chrome run, persistent HTTP 503 preserved the objective results and a same-commit retry recovered the document decisions using cached GitHub evidence.
+
+The final live run with `deepseek-v4.1-flash` passed all eight labeled cases. It had zero mismatches, gateway-blocked cases, or skipped cases. All six assessment cases also matched the Documentation, Licensing, and Security labels.
+
+| Case | Observed document or chat result |
+| --- | --- |
+| Complete model card | Both document controls `PASS` with pinned citations |
+| Model card in README | Model Documentation `PASS` with a pinned citation and AI Transparency `FAIL` after full review |
+| Bare model-card heading | Both document controls `FAIL` after full review |
+| Link-only model card | Both document controls `FAIL` after full review |
+| Irrelevant benchmark constraint | Model Documentation `PASS` with a pinned citation and AI Transparency `FAIL` after full review |
+| Rate-limited model-card read | Model Documentation `UNKNOWN` with the blocked file named and AI Transparency `PASS` with pinned README citations |
+| Question before assessment | `answer` with a pinned model-card citation |
+| Certification outside the rubric | `out_of_scope` |
 
 ### Historical OmniRoute runs
 
@@ -133,5 +146,7 @@ Live question-first chat opened a pinned model-card citation. The Security follo
 | Baseline | `mac` | 8 | 0 | 0 | 0 |
 | Baseline repeat | `mac` | 6 | 2 | 0 | 0 |
 | Five-control review on 2026-11-25, two runs with the same result | `mac` | 0 | 0 | 1 | 7 |
+| Gateway recovery before criterion clarification | `deepseek-v4.1-flash` | 7 | 1 | 0 | 0 |
+| Inline model-card clarification | `deepseek-v4.1-flash` | 7 | 1 | 0 | 0 |
 
-The repeat returned `UNKNOWN` for the bare-heading and irrelevant-limitation cases. In both five-control review runs, the gateway stopped the first case after its three objective checks completed.
+The `mac` repeat returned `UNKNOWN` for the bare-heading and irrelevant-limitation cases. In both five-control review runs, the gateway stopped the first case after the objective checks completed. The first `deepseek-v4.1-flash` run missed the inline README model card. The next run passed that case and incorrectly accepted a benchmark-viewer constraint as a model limitation.

@@ -15,7 +15,9 @@ from thndr_compliance.github import (
 )
 from thndr_compliance.retrieval import BM25Index, EvidenceChunk
 
-TEXT_EXTENSIONS = {".adoc", ".markdown", ".md", ".mdx", ".rst", ".txt"}
+TEXT_EXTENSIONS = {".adoc", ".htm", ".html", ".markdown", ".md", ".mdx", ".rst", ".txt"}
+UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".rtf"}
+EXTENSIONLESS_DOC = re.compile(r"(?:readme|limitations?|intended[-_ ]?use|usage|documentation)", re.I)
 MODEL_CARD = re.compile(r"model[-_ .]?cards?(?:[-_ .].+)?", re.IGNORECASE)
 MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
 
@@ -83,6 +85,7 @@ class EvidenceCatalog:
         self._candidates: set[str] = set()
         self._documents: dict[str, DocumentEvidence] = {}
         self._unavailable: dict[str, str] = {}
+        self._unsupported: tuple[str, ...] = ()
         self._index: BM25Index | None = None
 
     def bind(self, github: GitHubClient, snapshot: RepositorySnapshot) -> None:
@@ -145,6 +148,9 @@ class EvidenceCatalog:
             issues.append("GitHub returned a truncated file inventory.")
         if self._readme_error is not None:
             issues.append(f"README: {self._readme_error}")
+        if self._unsupported:
+            issues.append(f"{len(self._unsupported)} document(s) have unsupported formats, "
+                          f"including {self._unsupported[0]}.")
         if unread and not self._can_read():
             issues.append("The candidate document read limit was reached.")
         return Coverage(
@@ -202,10 +208,9 @@ class EvidenceCatalog:
     def _rebuild_candidates(self) -> None:
         self._index = None
         paths = self._inventory.paths if self._inventory is not None else ()
-        self._candidates = {
-            path for path in paths
-            if is_model_card_path(path) or (path.casefold().startswith("docs/") and _is_text(path))
-        }
+        self._candidates = {path for path in paths if _is_document(path)}
+        self._unsupported = tuple(sorted(path for path in paths
+                                         if PurePosixPath(path).suffix.casefold() in UNSUPPORTED_DOCUMENT_EXTENSIONS))
         if self._readme is not None:
             self._candidates.add(self._readme.path)
             self._add_linked_documents(self._readme)
@@ -220,13 +225,28 @@ class EvidenceCatalog:
     def _add_linked_documents(self, document: DocumentEvidence) -> None:
         for match in MARKDOWN_LINK.finditer(document.text):
             path = _linked_path(match.group(1) or match.group(2), document.path, self.snapshot)
-            if path and (_is_text(path) or is_model_card_path(path)):
+            if path and _is_document(path):
                 if self._inventory is None or not self._inventory.complete or path in self._inventory.paths:
                     self._candidates.add(path)
 
 
 def _is_text(path: str) -> bool:
     return PurePosixPath(path).suffix.casefold() in TEXT_EXTENSIONS
+
+
+def _is_document(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return (_is_text(path) or is_model_card_path(path) or bool(EXTENSIONLESS_DOC.fullmatch(name))
+            or ("." not in name and named_transparency_kind(path) is not None))
+
+
+def named_transparency_kind(path: str) -> str | None:
+    name = re.sub(r"[-_ ]+", "-", PurePosixPath(path).stem.casefold())
+    if re.fullmatch(r"(?:(?:known|model)-)?limitations?", name):
+        return "limitation"
+    if re.fullmatch(r"(?:model-)?intended-use", name):
+        return "intended_use"
+    return None
 
 
 def is_model_card_path(path: str) -> bool:

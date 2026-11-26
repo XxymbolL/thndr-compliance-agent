@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from time import monotonic
 
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
-from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path
+from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path, named_transparency_kind
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.llm import (
     DEFAULT_ASSESSMENT_TIMEOUT_SECONDS,
@@ -34,6 +34,7 @@ JSON_FENCE = re.compile(r"^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?
 JSON_START = re.compile(r"^[ \t]*(?=\{)", re.M)
 UNREADABLE_JSON = "The model's assessment response did not contain a single valid JSON object."
 CONTRADICTORY_FAIL = "The proposed FAIL conflicts with verified citations for every required evidence kind."
+UNRESOLVED_NAMED_EVIDENCE = "The proposed FAIL leaves potential evidence unresolved in"
 
 TOOLS = (
     Tool(FACTS, "Check README, license, and repository security policy at the assessed commit.",
@@ -76,7 +77,8 @@ support, return FAIL after complete review or UNKNOWN when review is incomplete.
 Use search or list to find evidence, then read relevant documents. Before assigning FAIL to either
 document control, call list_candidate_documents and use read_document on every listed candidate
 you have not read in full, including the README. The supplied facts and search excerpts do not count as
-full reads. If all candidates cannot be read in full, use UNKNOWN for any unsupported control.
+full reads. Review dedicated intended-use and limitations documents before concluding that their
+evidence is absent. If all candidates cannot be read in full, use UNKNOWN for any unsupported control.
 Return a single JSON object with keys documentation, licensing, model_documentation, ai_transparency,
 and security. Omit prose and Markdown around the JSON. If asked for a final review of specific
 controls, return only those keys.
@@ -517,6 +519,16 @@ def _document_finding(
     if status in ("FAIL", "UNKNOWN") and not coverage.complete:
         return Finding("UNKNOWN", coverage.blocker(), remediation="Resolve the evidence gap and retry at this commit.")
     if status == "FAIL":
+        missing = required - kinds
+        for path in coverage.reviewed:
+            if named_transparency_kind(path) not in missing:
+                continue
+            document = tools.catalog.cached_document(path)
+            if document and any(
+                not line.lstrip().startswith("#") and len(line.split()) >= 4
+                for line in document.text.splitlines()
+            ):
+                return _unresolved_document(f"{UNRESOLVED_NAMED_EVIDENCE} {path}.", coverage)
         return Finding("FAIL", _document_gap(required, kinds),
                        remediation=remediation, citations=verified)
     reason = "The model's citations did not verify the required evidence." if status == "PASS" else (
@@ -615,7 +627,8 @@ def _review_document_decisions(
             continue
         proposal = response[key]
         status = proposal.get("status") if isinstance(proposal, dict) else None
-        if (finding.explanation.startswith(CONTRADICTORY_FAIL) or status == "PASS" or can_extend
+        if (finding.explanation.startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE))
+                or status == "PASS" or can_extend
                 or (coverage.complete and status != "UNKNOWN")):
             targets[key] = finding.explanation
     if not targets:
@@ -643,8 +656,8 @@ def _review_document_decisions(
             initial_failure = ""
             if response is None:
                 initial_failure = f"{UNREADABLE_JSON} "
-            elif targets[key].startswith(CONTRADICTORY_FAIL):
-                initial_failure = f"{CONTRADICTORY_FAIL} "
+            elif targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE)):
+                initial_failure = f"{targets[key]} "
             decisions[key] = replace(decisions[key],
                                      explanation=f"{initial_failure}Final review stopped: {error}{blocker}")
         return
@@ -655,7 +668,7 @@ def _review_document_decisions(
             finding = corrected[key]
         else:
             finding = _unresolved_document("The final review returned no judgment.", coverage)
-        if (finding.status == "UNKNOWN" and targets[key].startswith(CONTRADICTORY_FAIL)
-                and not finding.explanation.startswith(CONTRADICTORY_FAIL)):
-            finding = replace(finding, explanation=f"{CONTRADICTORY_FAIL} {finding.explanation}")
+        if (finding.status == "UNKNOWN" and targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE))
+                and not finding.explanation.startswith(targets[key])):
+            finding = replace(finding, explanation=f"{targets[key]} {finding.explanation}")
         decisions[key] = finding

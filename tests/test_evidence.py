@@ -29,7 +29,7 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
         "reports/eval.md": "Limitations are documented here.",
         "examples/inference.md": "Transcription examples.",
         "bench/testing.md": "Model evaluation.",
-        "unrelated.md": "Out of scope.",
+        "unrelated.py": "Out of scope.",
         "src/main.py": "print(1)",
     }
     contents.update(extra_documents or {})
@@ -64,23 +64,23 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
     return httpx.Client(transport=httpx.MockTransport(respond))
 
 
-def test_catalog_discovers_nested_and_same_repo_linked_documents():
+def test_catalog_discovers_pinned_prose_and_excludes_source_files():
     with repo_transport() as transport:
         catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
         coverage = catalog.discover()
         assert coverage.candidates == (
-            "README.md", "models/model_card.md", "docs/guide.md", "examples/inference.md", "reports/eval.md",
+            "README.md", "models/model_card.md", "bench/testing.md", "docs/guide.md",
+            "examples/inference.md", "reports/eval.md",
         )
         assert coverage.read == ("README.md",)
         assert not coverage.complete
         card = catalog.read("models/model_card.md")
-        assert "bench/testing.md" in catalog.discover().candidates
         assert card.text.startswith("[Evaluation]")
         for path in catalog.discover().unread:
             catalog.read(path)
         assert catalog.discover().complete
         with pytest.raises(GitHubError, match="outside the evidence catalog"):
-            catalog.read("unrelated.md")
+            catalog.read("unrelated.py")
 
 
 def test_truncated_inventory_never_establishes_complete_coverage():
@@ -201,3 +201,26 @@ def test_bm25_indexes_long_lines_and_preserves_following_source_ranges():
     assert tail.source_url.endswith("#L1")
     assert limitation.source_url.endswith("#L2-L3")
     assert limitation.text.startswith("Accuracy drops with overlapping speakers.")
+
+
+def test_catalog_discovers_unlinked_documentation_anywhere_in_the_pinned_inventory():
+    docs = {
+        "LIMITATIONS.md": "The model may omit overlapping speakers.",
+        "cards/models/NOTES.rst": "Accuracy drops in noisy rooms.",
+        "usage/INTENDED_USE": "For researchers reviewing interview recordings.",
+    }
+    with repo_transport(extra_documents=docs) as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        assert set(docs) <= set(catalog.discover().candidates)
+        assert catalog.read("LIMITATIONS.md").text == docs["LIMITATIONS.md"]
+
+
+def test_unsupported_document_keeps_absence_coverage_incomplete():
+    with repo_transport(extra_documents={"evaluation/LIMITATIONS.pdf": "binary fixture"}) as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        for path in catalog.discover().unread:
+            catalog.read(path)
+        coverage = catalog.discover()
+
+    assert not coverage.complete
+    assert any("evaluation/LIMITATIONS.pdf" in issue for issue in coverage.issues)

@@ -358,7 +358,8 @@ def test_a_substantive_readme_model_card_can_pass():
 
 
 def test_a_bare_model_card_heading_fails_only_after_complete_review():
-    paths = ("README.md", "models/model_card.md", "docs/guide.md")
+    paths = ("README.md", "models/model_card.md", "docs/guide.md",
+             "bench/testing.md", "reports/eval.md", "examples/inference.md")
     model = ScriptedModel([
         ModelReply("", tuple(
             ToolCall(str(index), "read_document", json.dumps({"path": path}))
@@ -984,3 +985,44 @@ def test_chat_repair_does_not_exceed_the_turn_budget():
     assert "model-round limit" in answer.text
     assert len(model.requests) == 5
     assert len(tools.activity) == 4
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_unlinked_limitations_file_blocks_absence_and_can_support_pass(recovered):
+    from thndr_compliance.agent import EvidenceTools
+
+    use = "The model transcribes English interviews for researchers."
+    limitation = "The model may omit overlapping speakers in noisy recordings."
+    extra = {"models/model_card.md": use, "LIMITATIONS.md": limitation}
+    with repo_transport(objective=True, extra_documents=extra) as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        candidates = tools.catalog.discover().candidates
+        calls = tuple(ToolCall(f"read-{i}", "read_document", json.dumps({"path": path}))
+                      for i, path in enumerate(candidates))
+        intended = {"kind": "intended_use", "evidence_id": "file:models/model_card.md", "quote": use}
+        negative = {"status": "FAIL", "explanation": "Only intended use is documented.", "citations": [intended]}
+        initial = ModelReply(json.dumps({
+            "model_documentation": {"status": "PASS", "explanation": use, "citations": [
+                {"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": use}
+            ]},
+            "ai_transparency": negative,
+        }))
+        retry = ModelReply(json.dumps({"ai_transparency": {
+            "status": "PASS", "explanation": "The model's use and limitations are documented.",
+            "citations": [intended, {"kind": "limitation", "evidence_id": "file:LIMITATIONS.md", "quote": limitation}],
+        }})) if recovered else GatewayError("LLM API returned HTTP 503.")
+        model = ScriptedModel([ModelReply("", calls), initial, retry])
+        result = run_assessment(github, SNAPSHOT, model, tools=tools)
+
+    findings = {name: finding for name, _, finding in result.controls}
+    assert "LIMITATIONS.md" in candidates and "LIMITATIONS.md" in result.coverage.reviewed
+    assert findings["Model Documentation"].status == "PASS"
+    finding = findings["AI Transparency"]
+    assert len(model.requests) == 3
+    assert "LIMITATIONS.md" in model.requests[-1][0][-1].content
+    assert finding.status == ("PASS" if recovered else "UNKNOWN")
+    if recovered:
+        assert finding.citations[-1].source_url == SNAPSHOT.file_url("LIMITATIONS.md", line=1)
+    else:
+        assert "LIMITATIONS.md" in finding.explanation and "HTTP 503" in finding.explanation

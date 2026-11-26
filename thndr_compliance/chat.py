@@ -12,20 +12,15 @@ from thndr_compliance.agent import (
     run_tool_loop,
 )
 from thndr_compliance.assessment import Citation
+from thndr_compliance.chat_evidence import (
+    FALLBACK, NUMERIC_QUESTION, has_quantity, numeric_sources, qualitative_sources,
+)
 from thndr_compliance.github import SECURITY_PATHS
 from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage, model_client_from_env
 
 UNVERIFIED_REFERENCES = "The model's source references could not be verified at this commit."
 NO_VERIFIED_ANSWER = "I could not verify an answer from evidence at this commit."
-QUALITATIVE_FALLBACK = re.compile(
-    r"\b(?:what can be verified|what is documented|what can (?:you|we) confirm|"
-    r"apa yang (?:bisa|dapat) diverifikasi)\b",
-    re.IGNORECASE,
-)
-NUMERIC_QUESTION = re.compile(
-    r"\b(?:percent(?:age)?|numeric|numbers?|rates?|how (?:many|much|often)|berapa|persentase|angka)\b",
-    re.IGNORECASE,
-)
+UNSUPPORTED_QUANTITATIVE_ANSWER = "The cited evidence did not verify the requested measurement."
 SCOPE_LIMIT = (
     "This assessment only covers the five repository controls: Documentation, Licensing, "
     "Model Documentation, AI Transparency, and Security. "
@@ -41,7 +36,9 @@ reuse its verified findings and source IDs. If the user asks for an external com
 actual rubric criterion and retest instructions from optional advice. For a question that asks for a
 number and a qualitative fallback, give a number only if it measures the exact question. If you
 cannot verify the number but can verify a qualitative statement, return status partial with the
-source quote that directly supports that statement. The app will render the verified quote and the
+source quote that directly supports that statement. For a number, use digits and cite the exact clause
+containing its value, units, measured metric, and requested subgroup. Use the same metric terms as the
+question when the source supports them. The app will render the verified quote and the
 numeric evidence limit. Choose the shortest quote that retains qualifiers such as "may". Use
 unverified when you cannot support any requested part. Never infer repository-wide absence from
 ranked search. Reply in the language of the question.
@@ -84,7 +81,8 @@ def _valid_chat_payload(payload: dict | None) -> bool:
                     and bool(item["evidence_id"].strip()) for item in references))
 
 
-def _chat_answer(payload: dict | None, tools: EvidenceTools, *, numeric_fallback: bool) -> ChatAnswer | None:
+def _chat_answer(payload: dict | None, tools: EvidenceTools, question: str, *,
+                 numeric_fallback: bool) -> ChatAnswer | None:
     if payload is None or not _valid_chat_payload(payload):
         return None
     if payload["status"] == "out_of_scope":
@@ -98,13 +96,19 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools, *, numeric_fallback
         return ChatAnswer("unverified", UNVERIFIED_REFERENCES)
     citations = tuple(value for value in verified if isinstance(value, Citation))
     findings = tuple(value for value in verified if isinstance(value, FindingReference))
-    if payload["status"] == "partial":
-        if not numeric_fallback or not citations or findings:
-            return None
-        quotes = "\n\n".join(source.quote for source in citations)
+    text = payload.get("answer", "")
+    if payload["status"] == "answer":
+        if not has_quantity(text) and not NUMERIC_QUESTION.search(question):
+            return ChatAnswer("answer", text.strip()[:1600], citations, findings)
+        if numeric := numeric_sources(question, text, citations):
+            return ChatAnswer("answer", "\n\n".join(source.quote for source in numeric), numeric, findings)
+    elif not numeric_fallback or findings:
+        return None
+    if numeric_fallback and (qualitative := qualitative_sources(question, citations)):
+        quotes = "\n\n".join(source.quote for source in qualitative)
         return ChatAnswer("answer", "I could not verify a numeric value for the requested metric at this commit. "
-                          f"The available evidence states:\n\n{quotes}", citations)
-    return ChatAnswer("answer", payload["answer"].strip()[:1600], citations, findings)
+                          f"The available evidence states:\n\n{quotes}", qualitative)
+    return ChatAnswer("unverified", UNSUPPORTED_QUANTITATIVE_ANSWER)
 
 
 def _report_answer(question: str, report: AssessmentResult | None, entries: list[dict],
@@ -231,9 +235,9 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
     messages.append(PromptMessage("user", f"Active assessment context: {json.dumps(context)}"))
     messages.append(PromptMessage("user", question))
     budget = ToolLoopBudget(replies=5)
-    numeric_fallback = bool(QUALITATIVE_FALLBACK.search(question) and NUMERIC_QUESTION.search(question))
+    numeric_fallback = bool(FALLBACK.search(question) and NUMERIC_QUESTION.search(question))
     payload = parse_model_json(run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget))
-    answer = _chat_answer(payload, tools, numeric_fallback=numeric_fallback)
+    answer = _chat_answer(payload, tools, question, numeric_fallback=numeric_fallback)
     repair_reason = "The response did not match the expected JSON format." if answer is None else ""
     if answer is not None and answer.status == "unverified" and tools.has_chat_references():
         if answer.text == UNVERIFIED_REFERENCES:
@@ -260,6 +264,6 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
     reply = model.complete(messages, tools=TOOLS)
     if reply.tool_calls:
         return ChatAnswer("unverified", "The model requested additional tool calls during chat response repair.")
-    return _chat_answer(parse_model_json(reply.content), tools, numeric_fallback=numeric_fallback) or ChatAnswer(
+    return _chat_answer(parse_model_json(reply.content), tools, question, numeric_fallback=numeric_fallback) or ChatAnswer(
         "unverified", "The chat response did not match the expected JSON format after one retry.",
     )

@@ -1,0 +1,100 @@
+"""Conservative checks for quantitative answers and qualitative evidence."""
+
+import re
+from dataclasses import replace
+
+from thndr_compliance.assessment import Citation
+from thndr_compliance.retrieval import TOKEN
+
+NUMERIC_QUESTION = re.compile(
+    r"\b(?:percent(?:age)?|numeric|numbers?|rates?|how (?:many|much|often)|berapa|persentase|angka)\b|%",
+    re.IGNORECASE,
+)
+PERCENT_QUESTION = re.compile(r"\b(?:percent(?:age)?|persen(?:tase)?)\b|%", re.IGNORECASE)
+FALLBACK = re.compile(
+    r"\b(?:if\s+(?:[^.!?]{0,75}\s+)?(?:unavailable|missing|unknown|undocumented|"
+    r"not (?:available|reported|documented|known))|otherwise|jika[^.!?]{0,75}tidak ada)\b"
+    r"|\bwhat\s+(?:can\s+(?:(?:you|we|i)\s+)?|(?:you|we|i)\s+can\s+)"
+    r"(?:be\s+)?(?:verif\w*|confirm\w*|substantiate|support\w*)\b"
+    r"|\bapa yang (?:bisa|dapat) diverifikasi\b",
+    re.IGNORECASE,
+)
+QUANTITY = re.compile(r"(?<![\w.])([+−-]?\d+(?:[.,]\d+)*)(?!\w)(?:[ \t]*(%|percent\b|persen\b))?", re.I)
+SPELLED_PERCENT = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|\w*teen|\w*ty|hundred)"
+    r"(?:[- ]\w+)?\s+(?:percent|per cent)\b", re.I,
+)
+UNCERTAIN = re.compile(
+    r"\b(?:not|no|may|might|could|hypothetical|estimated|assumed|up to|at least|approximately)\b", re.I
+)
+CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:and|but|while|whereas)\s+", re.I)
+STOP = frozenset("""
+    a an and are as at be been by can card citation cite did do does exact for from give had has have
+    how i in is it many measured me model much number numeric observed of on or percentage percent
+    per rate rates repo report reported repository say source subgroup tell than that the their them
+    there these this those to verify was were what which who why will with would you dapat dengan
+    yang pada berapa persentase angka apakah di ada hasil untuk apa bisa
+""".split())
+ALIASES = {"hallucinations": "hallucination", "halusinasi": "hallucination", "errors": "error",
+           "lower": "low", "rendah": "low", "resources": "resource", "bahasa": "language",
+           "languages": "language", "akurasinya": "accuracy", "akurasi": "accuracy"}
+
+
+def _terms(text: str) -> set[str]:
+    text = text.casefold().replace("sumber daya", "resource")
+    return {ALIASES.get(word, word) for word in TOKEN.findall(text)
+            if not word.isdecimal() and word not in STOP}
+
+
+def _question_scope(question: str) -> set[str]:
+    request = FALLBACK.split(question, maxsplit=1)[0].split("?", 1)[0]
+    return _terms(request)
+
+
+def _quantities(text: str) -> set[tuple[str, bool]]:
+    return {(match[1].replace("−", "-"), bool(match[2])) for match in QUANTITY.finditer(text)}
+
+
+def has_quantity(text: str) -> bool:
+    return bool(QUANTITY.search(text) or SPELLED_PERCENT.search(text))
+
+
+def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...]) -> tuple[Citation, ...]:
+    """Use cited clauses covering the claimed value and the requested and asserted metrics."""
+    scope = _question_scope(question) if NUMERIC_QUESTION.search(question) else set()
+    needs_percent = PERCENT_QUESTION.search(question) is not None
+    selected = []
+    if SPELLED_PERCENT.search(answer):
+        return ()
+    for clause in CLAUSE.split(answer):
+        claims = _quantities(clause)
+        if not claims:
+            continue
+        terms = _terms(clause) | scope
+        if not terms or (needs_percent and not all(percent for _, percent in claims)):
+            return ()
+        for citation in _citation_clauses(citations):
+            if (claims <= _quantities(citation.quote) and terms <= _terms(citation.quote)
+                    and not UNCERTAIN.search(citation.quote)):
+                selected.append(citation)
+                break
+        else:
+            return ()
+    return tuple(dict.fromkeys(selected))
+
+
+def qualitative_sources(question: str, citations: tuple[Citation, ...]) -> tuple[Citation, ...]:
+    """Return only cited prose covering the subject and qualifiers in the metric question."""
+    terms = _question_scope(question)
+    if not terms:
+        return ()
+    return tuple(dict.fromkeys(source for source in _citation_clauses(citations)
+                               if terms <= _terms(source.quote) and not has_quantity(source.quote)))
+
+
+def _citation_clauses(citations: tuple[Citation, ...]):
+    for citation in citations:
+        for clause in CLAUSE.split(citation.quote):
+            quote = clause.strip()
+            if quote:
+                yield replace(citation, quote=quote)

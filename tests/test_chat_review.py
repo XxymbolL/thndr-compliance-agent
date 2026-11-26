@@ -207,3 +207,72 @@ def test_verified_numeric_answer_is_preserved_for_a_question_with_a_fallback():
     assert answer.text == quote
     assert answer.citations == (Citation(SNAPSHOT.file_url("reports/eval.md", line=1), quote),)
     assert len(model.requests) == 2
+
+
+@pytest.mark.parametrize(("quote", "status", "expected"), [
+    ("Hallucinations may be more frequent in low-resource languages.", "answer", "partial"),
+    ("The benchmark dataset contains 24 languages.", "partial", "unverified"),
+    ("The hallucination rate was 27% for high-resource languages.", "answer", "unverified"),
+    ("For low-resource languages, hallucinations may increase, but word error rate was 27%.", "answer", "partial"),
+    ("For low-resource languages, hallucinations may increase and word error rate was 27%.", "answer", "partial"),
+    ("The hallucination rate was 27% for low-resource languages.", "answer", "verified"),
+    ("The hallucination rate was 27% for low-resource languages.", "wrong-value", "unverified"),
+    ("The hallucination rate was 27% for low-resource languages.", "wrong-metric", "unverified"),
+    ("The hallucination rate was 27% for low-resource languages.", "different-scope", "unverified"),
+])
+def test_metric_claims_require_support_for_the_value_metric_and_scope(quote, status, expected):
+    import json
+
+    from test_agent import call
+    from thndr_compliance.llm import ModelReply
+
+    question = ("What percentage of hallucinations was measured for low-resource languages? "
+                "If unavailable, say what can be verified.")
+    answer_text = {
+        "wrong-value": "The hallucination rate was 23% for low-resource languages.",
+        "wrong-metric": "Word error rate was 27% for low-resource languages.",
+        "different-scope": "The hallucination rate was 27% for high-resource languages.",
+    }.get(status, "The measured hallucination rate for that subgroup was 27%.")
+    reply = ModelReply(json.dumps({
+        "status": "partial" if status == "partial" else "answer",
+        "answer": answer_text,
+        "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}],
+    }))
+    model = ScriptedModel([call("read_document", {"path": "reports/eval.md"}), reply, reply])
+    with repo_transport(extra_documents={"reports/eval.md": quote}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, question)
+
+    if expected == "unverified":
+        assert answer.status == "unverified"
+        assert "27%" not in answer.text and "23%" not in answer.text
+        assert not answer.citations
+    else:
+        assert answer.status == "answer"
+        assert bool(answer.citations)
+        if expected == "verified":
+            assert quote in answer.text
+        else:
+            assert "27%" not in answer.text
+            assert "could not verify a numeric value" in answer.text
+            assert "hallucinations may" in answer.text.casefold()
+
+
+def test_qualitative_fallback_supports_paraphrases():
+    import json
+
+    from test_agent import call
+    from thndr_compliance.llm import ModelReply
+
+    quote = "Hallucinations may be more frequent in low-resource languages."
+    question = "What percentage of hallucinations was measured? If that rate is unavailable, tell me what you can substantiate."
+    reply = ModelReply(json.dumps({
+        "status": "partial",
+        "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}],
+    }))
+    model = ScriptedModel([call("read_document", {"path": "reports/eval.md"}), reply, reply])
+    with repo_transport(extra_documents={"reports/eval.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+
+    assert answer.status == "answer"
+    assert quote in answer.text

@@ -168,7 +168,7 @@ def main() -> int:
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     repositories = {case["name"]: case for case in fixture["assessments"]}
     cases = [*fixture["assessments"], *fixture["chats"]]
-    passed = 0
+    passed = mismatched = blocked = skipped = 0
     try:
         with model_client_from_env() as client:
             model = _ObservedModel(client)
@@ -176,18 +176,23 @@ def main() -> int:
             for case in cases:
                 if model.error is not None:
                     print(f"SKIP {case['name']} | gateway error")
+                    skipped += 1
                     continue
                 print(case["name"], flush=True)
                 repository_case = repositories[case.get("repository", case["name"])]
                 matched = _evaluate_case(case, repository_case, model)
                 if model.error is not None:
                     print(f"Gateway error: {model.error}", file=sys.stderr)
-                passed += int(matched and model.error is None)
+                    blocked += 1
+                elif matched:
+                    passed += 1
+                else:
+                    mismatched += 1
     except GatewayError as error:
         print(f"Gateway error: {error}", file=sys.stderr)
-        return 1
+        skipped = len(cases) - passed - mismatched - blocked
 
-    print(f"\n{passed}/{len(cases)} cases passed")
+    print(f"\nCases: {passed} passed | {mismatched} mismatched | {blocked} gateway-blocked | {skipped} skipped")
     return int(passed != len(cases))
 
 

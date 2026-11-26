@@ -74,7 +74,7 @@ def test_cli_scores_the_eight_cases_through_the_production_agent(monkeypatch, ca
     monkeypatch.setattr(evaluate_agent, "model_client_from_env", configured_model)
     assert evaluate_agent.main() == 0
     output = capsys.readouterr().out
-    assert "8/8 cases passed" in output
+    assert "8 passed | 0 mismatched | 0 gateway-blocked | 0 skipped" in output
     assert "expected UNKNOWN, got UNKNOWN | citations: none | coverage: blocked file recorded" in output
     assert "expected answer, got answer | citations: valid" in output
 
@@ -87,7 +87,9 @@ def test_cli_fails_when_model_judgments_do_not_match_labels(monkeypatch, capsys)
 
     monkeypatch.setattr(evaluate_agent, "model_client_from_env", configured_model)
     assert evaluate_agent.main() == 1
-    assert "expected PASS, got UNKNOWN | citations: missing labeled evidence" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "expected PASS, got UNKNOWN | citations: missing labeled evidence" in output
+    assert "0 passed | 8 mismatched | 0 gateway-blocked | 0 skipped" in output
 
 
 @pytest.mark.parametrize("during_request", [False, True])
@@ -103,8 +105,9 @@ def test_cli_exits_with_failure_when_gateway_is_unavailable(monkeypatch, capsys,
     assert evaluate_agent.main() == 1
     output = capsys.readouterr()
     assert "Gateway unavailable." in output.err
-    if during_request:
-        assert "0/8 cases passed" in output.out
+    expected = ("0 passed | 0 mismatched | 1 gateway-blocked | 7 skipped" if during_request else
+                "0 passed | 0 mismatched | 0 gateway-blocked | 8 skipped")
+    assert expected in output.out
 
 
 def test_eval_rejects_a_transparency_pass_supported_by_an_irrelevant_authentic_quote(capsys):

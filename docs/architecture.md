@@ -53,13 +53,11 @@ sequenceDiagram
     UI->>W: Start assessment
     W->>G: Resolve public repo and default branch commit
     G-->>W: Repository and commit SHA
-    W->>M: Send rubric and require facts tool
-    alt Model available
-        M-->>W: Request repository facts with call ID
-        W->>T: Dispatch validated facts request
-        T->>G: Read README, license, and security evidence
-        T-->>W: Evidence and retrieval outcomes
-        W->>M: Return results with matching call ID
+    W->>T: Check objective controls
+    T->>G: Read README, license, and security evidence
+    T-->>W: Verified facts and retrieval outcomes
+    opt Model available
+        W->>M: Send rubric, pinned revision, and verified facts
         loop Bounded tool calls
             M-->>W: Request discovery, search, or document read
             W->>T: Validate request against active snapshot
@@ -68,11 +66,7 @@ sequenceDiagram
             T-->>W: Evidence IDs, coverage, and outcome
             W->>M: Return tool result and record activity
         end
-        M-->>W: Document judgments and cited explanations
-    else Model API unavailable
-        W->>T: Get objective facts if needed
-        T->>G: Read objective evidence at the assessed commit
-        T-->>W: Evidence and fallback activity
+        M-->>W: Five proposed judgments and citations
     end
     W->>P: Finalize five controls from facts, coverage, and judgments
     Note over P: Use UNKNOWN when missing evidence or a model error prevents a decision
@@ -81,7 +75,7 @@ sequenceDiagram
     UI-->>R: Five results and Markdown export
 ```
 
-If the application cannot resolve the repository and commit, it stops with a repository access error. A document retrieval error after that point affects only the controls that depend on the missing evidence. The fallback also applies if the model fails after some tool calls. It reuses any facts already retrieved.
+If the application cannot resolve the repository and commit, it stops with a repository access error. A document retrieval error after that point affects only the controls that depend on the missing evidence. The objective checks complete before the first model turn, so their results are available if the model review stops. The model selects which documents to inspect through the evidence tools.
 
 A follow-up uses the stored report, recent conversation, and available evidence for the active commit. If more evidence is needed, the model can call the same read-only tools. A question sent before an assessment initializes the same type of snapshot on its first turn.
 

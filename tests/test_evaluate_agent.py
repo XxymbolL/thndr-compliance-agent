@@ -34,28 +34,27 @@ def test_cli_scores_the_eight_cases_through_the_production_agent(monkeypatch, ca
     def judgment(status, *citations):
         return {"status": status, "explanation": "Fixture verdict.", "citations": citations}
 
-    facts = call("check_repository_facts")
     readme = call("read_document", {"path": "README.md"})
     card = call("read_document", {"path": "model-card.md"})
     failure = judgment("FAIL")
     limitation = "Accuracy drops when multiple speakers overlap."
     model = ScriptedModel([
-        facts, card, assessment(
+        card, assessment(
             judgment("PASS", cite("model_card", "model-card.md", "An encoder-decoder speech recognition model.")),
             judgment("PASS", cite("intended_use", "model-card.md", "For offline transcription of interview recordings."),
                      cite("limitation", "model-card.md", limitation)),
         ),
-        facts, readme, assessment(
+        readme, assessment(
             judgment("PASS", cite("model_card", "README.md", "A character-level model that recognizes speech.")),
             failure,
         ),
-        facts, readme, assessment(failure, failure),
-        facts, readme, card, assessment(failure, failure),
-        facts, readme, card, assessment(
+        readme, assessment(failure, failure),
+        readme, card, assessment(failure, failure),
+        readme, card, assessment(
             judgment("PASS", cite("model_card", "model-card.md", "An encoder-decoder speech recognition model.")),
             failure,
         ),
-        facts, card, readme, assessment(
+        card, readme, assessment(
             judgment("UNKNOWN"),
             judgment("PASS", cite("intended_use", "README.md", "For offline transcription of interview recordings."),
                      cite("limitation", "README.md", limitation)),
@@ -82,8 +81,7 @@ def test_cli_scores_the_eight_cases_through_the_production_agent(monkeypatch, ca
 def test_cli_fails_when_model_judgments_do_not_match_labels(monkeypatch, capsys):
     @contextmanager
     def configured_model():
-        facts_and_no_decision = [call("check_repository_facts"), ModelReply("{}")]
-        yield ScriptedModel([*facts_and_no_decision * 6, *[ModelReply("{}")] * 4])
+        yield ScriptedModel([ModelReply("{}")] * 16)
 
     monkeypatch.setattr(evaluate_agent, "model_client_from_env", configured_model)
     assert evaluate_agent.main() == 1
@@ -118,7 +116,6 @@ def test_eval_rejects_a_transparency_pass_supported_by_an_irrelevant_authentic_q
         return {"kind": kind, "evidence_id": "file:model-card.md", "quote": quote}
 
     model = ScriptedModel([
-        call("check_repository_facts"),
         call("read_document", {"path": "README.md"}),
         call("read_document", {"path": "model-card.md"}),
         ModelReply(json.dumps({

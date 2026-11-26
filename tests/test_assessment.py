@@ -189,7 +189,7 @@ def test_agent_review_is_the_same_in_assessment_markdown_and_pdf(monkeypatch):
     from io import BytesIO
 
     from pypdf import PdfReader
-    from test_agent import ScriptedModel, call
+    from test_agent import ScriptedModel
 
     from thndr_compliance.llm import ModelReply
     from thndr_compliance.report import render_markdown
@@ -203,7 +203,6 @@ def test_agent_review_is_the_same_in_assessment_markdown_and_pdf(monkeypatch):
     @contextmanager
     def fake_model():
         yield ScriptedModel([
-            call("check_repository_facts"),
             ModelReply('{"documentation":{"status":"PASS"},"licensing":{"status":"FAIL"},"security":{"status":"PASS"}}'),
         ])
 

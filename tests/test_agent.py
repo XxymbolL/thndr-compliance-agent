@@ -623,6 +623,8 @@ def test_assessment_budget_stops_new_work_and_reports_fallback_progress(monkeypa
     elapsed = 0
 
     class SlowModel(ScriptedModel):
+        assessment_timeout_seconds = 120.0
+
         def complete(self, messages, **kwargs):
             nonlocal elapsed
             elapsed = 121
@@ -716,6 +718,8 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     elapsed = 0
 
     class ReviewModel(ScriptedModel):
+        assessment_timeout_seconds = 120.0
+
         def complete(self, messages, **kwargs):
             nonlocal elapsed
             result = super().complete(messages, **kwargs)

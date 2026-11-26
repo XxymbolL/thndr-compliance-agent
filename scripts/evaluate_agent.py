@@ -14,7 +14,9 @@ from thndr_compliance.agent import AssessmentResult, EvidenceTools, run_assessme
 from thndr_compliance.assessment import Citation
 from thndr_compliance.chat import ask
 from thndr_compliance.github import GitHubClient, Repository, RepositorySnapshot
-from thndr_compliance.llm import GatewayError, Message, ModelClient, ModelReply, Tool, model_client_from_env
+from thndr_compliance.llm import (
+    DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, GatewayError, Message, ModelClient, ModelReply, Tool, model_client_from_env,
+)
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/agent.json"
 COMMIT = "a" * 40
@@ -32,6 +34,8 @@ class _ObservedModel:
     def __init__(self, client: ModelClient):
         self.client = client
         self.model = client.model
+        self.assessment_timeout_seconds = getattr(client, "assessment_timeout_seconds",
+                                                  DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
         self.error: GatewayError | None = None
 
     def complete(self, messages: Sequence[Message], *, tools: Sequence[Tool] = (),

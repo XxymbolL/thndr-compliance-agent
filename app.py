@@ -192,9 +192,9 @@ def _assessment_page(repository_url):
                     with model_client_from_env() as model:
                         result = run_assessment(github, tools.snapshot, model, tools=tools,
                                                 on_stage=show_stage, on_activity=show_activity)
-                except GatewayError:
+                except GatewayError as error:
                     result = run_assessment(github, tools.snapshot, None, tools=tools,
-                                            on_stage=show_stage, on_activity=show_activity)
+                                            on_stage=show_stage, on_activity=show_activity, model_error=str(error))
                 st.session_state["assessment_result"] = result
             progress.update(label="Assessment completed", state="complete", expanded=False)
         except (ValueError, GitHubError) as error:

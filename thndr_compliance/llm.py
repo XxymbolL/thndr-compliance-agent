@@ -5,6 +5,7 @@ import os
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -12,6 +13,9 @@ import anthropic
 import httpx
 import openai
 from dotenv import dotenv_values
+
+DEFAULT_LLM_TIMEOUT_SECONDS = 180.0
+DEFAULT_ASSESSMENT_TIMEOUT_SECONDS = 600.0
 
 
 class GatewayError(RuntimeError):
@@ -68,6 +72,18 @@ class ModelClient(Protocol):
     ) -> ModelReply: ...
 
 
+def _timeout_seconds(value: str, name: str, default: float) -> float:
+    if not value:
+        return default
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0.0
+    if not isfinite(seconds) or seconds <= 0:
+        raise GatewayError(f"{name} must be a positive finite number of seconds.")
+    return seconds
+
+
 @contextmanager
 def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient]:
     try:
@@ -75,7 +91,7 @@ def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient
     except (OSError, UnicodeError):
         raise GatewayError("Could not read the local LLM configuration.") from None
 
-    keys = ("BASE_URL", "API_KEY", "MODEL", "LLM_PROVIDER")
+    keys = ("BASE_URL", "API_KEY", "MODEL", "LLM_PROVIDER", "LLM_TIMEOUT_SECONDS", "ASSESSMENT_TIMEOUT_SECONDS")
     values = {key: (os.environ.get(key, file_values.get(key)) or "").strip() for key in keys}
     provider = values["LLM_PROVIDER"] or "openai"
     if provider not in {"openai", "anthropic"}:
@@ -92,19 +108,24 @@ def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or url.query or url.fragment:
         raise GatewayError("BASE_URL must be an HTTP or HTTPS API base URL.")
 
+    request_seconds = _timeout_seconds(values["LLM_TIMEOUT_SECONDS"], "LLM_TIMEOUT_SECONDS",
+                                       DEFAULT_LLM_TIMEOUT_SECONDS)
+    assessment_seconds = _timeout_seconds(values["ASSESSMENT_TIMEOUT_SECONDS"], "ASSESSMENT_TIMEOUT_SECONDS",
+                                          DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
+    timeout = httpx.Timeout(request_seconds, connect=min(45.0, request_seconds))
     sdk = openai.OpenAI if provider == "openai" else anthropic.Anthropic
-    with httpx.Client(follow_redirects=False, trust_env=False, timeout=45.0) as transport:
+    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as transport:
         with sdk(
             base_url=base_url,
             api_key=values["API_KEY"],
-            timeout=45.0,
+            timeout=timeout,
             max_retries=0,
             http_client=transport,
         ) as client:
             if isinstance(client, openai.OpenAI):
-                yield OpenAICompatible(client, values["MODEL"])
+                yield OpenAICompatible(client, values["MODEL"], assessment_timeout_seconds=assessment_seconds)
             else:
-                yield AnthropicMessages(client, values["MODEL"])
+                yield AnthropicMessages(client, values["MODEL"], assessment_timeout_seconds=assessment_seconds)
 
 
 @contextmanager
@@ -112,17 +133,25 @@ def _gateway_request() -> Iterator[None]:
     try:
         yield
     except (openai.APIStatusError, anthropic.APIStatusError) as error:
+        if error.status_code in (408, 504, 524):
+            raise GatewayError(f"LLM API reported a timeout (HTTP {error.status_code}).") from None
         raise GatewayError(f"LLM API returned HTTP {error.status_code}.") from None
+    except (openai.APITimeoutError, anthropic.APITimeoutError) as error:
+        if isinstance(error.__cause__, httpx.ConnectTimeout):
+            raise GatewayError("Connecting to the LLM API timed out. Check the gateway address and network.") from None
+        raise GatewayError("The LLM API request timed out. For slower models, increase LLM_TIMEOUT_SECONDS.") from None
     except (openai.APIConnectionError, anthropic.APIConnectionError):
-        raise GatewayError("Could not connect to the LLM API or the request timed out.") from None
+        raise GatewayError("Could not connect to the LLM API. Check the gateway address and network.") from None
     except (openai.APIResponseValidationError, anthropic.APIResponseValidationError, json.JSONDecodeError):
         raise GatewayError("LLM API returned an invalid response.") from None
 
 
 class OpenAICompatible:
-    def __init__(self, client: openai.OpenAI, model: str):
+    def __init__(self, client: openai.OpenAI, model: str, *,
+                 assessment_timeout_seconds: float = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS):
         self._client = client
         self.model = model
+        self.assessment_timeout_seconds = assessment_timeout_seconds
 
     def complete(
         self,
@@ -193,9 +222,11 @@ class OpenAICompatible:
 
 
 class AnthropicMessages:
-    def __init__(self, client: anthropic.Anthropic, model: str):
+    def __init__(self, client: anthropic.Anthropic, model: str, *,
+                 assessment_timeout_seconds: float = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS):
         self._client = client
         self.model = model
+        self.assessment_timeout_seconds = assessment_timeout_seconds
 
     def complete(
         self,

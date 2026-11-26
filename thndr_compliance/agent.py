@@ -11,6 +11,7 @@ from thndr_compliance.assessment import Citation, Finding, check_objective_contr
 from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.llm import (
+    DEFAULT_ASSESSMENT_TIMEOUT_SECONDS,
     GatewayError,
     Message,
     ModelClient,
@@ -24,7 +25,6 @@ FACTS = "check_repository_facts"
 MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 24
 EVIDENCE_BUDGET = 48_000
-ASSESSMENT_SECONDS = 120
 OBJECTIVE_KEYS = {"Documentation": "documentation", "Licensing": "licensing", "Security": "security"}
 STATUSES = ("PASS", "FAIL", "UNKNOWN")
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
@@ -358,7 +358,8 @@ class EvidenceTools:
 
 def _check_deadline(deadline: float | None) -> None:
     if deadline is not None and monotonic() >= deadline:
-        raise GatewayError("The assessment time budget expired before model review finished.")
+        raise GatewayError("The assessment time budget expired before model review finished. "
+                           "For longer reviews, increase ASSESSMENT_TIMEOUT_SECONDS.")
 
 
 @dataclass
@@ -474,7 +475,7 @@ def _document_finding(
 def run_assessment(
     github: GitHubClient, snapshot: RepositorySnapshot, model: ModelClient | None,
     *, tools: EvidenceTools | None = None, on_activity: Callable[[ActivityEvent], None] | None = None,
-    on_stage: Callable[[str], None] | None = None,
+    on_stage: Callable[[str], None] | None = None, model_error: str | None = None,
 ) -> AssessmentResult:
     tools = tools or EvidenceTools(github, snapshot)
     if tools.snapshot != snapshot:
@@ -482,11 +483,11 @@ def run_assessment(
     tools.bind(github)
     tools.begin_turn(retry_failed=True)
     activity_start = len(tools.activity)
-    error = "The model API is unavailable."
+    error = model_error or "The model API is unavailable."
     response = {}
     decisions = {}
     if model is not None:
-        deadline = monotonic() + ASSESSMENT_SECONDS
+        deadline = monotonic() + getattr(model, "assessment_timeout_seconds", DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
         budget = _ToolBudget(MAX_ROUNDS + 1, MAX_TOOL_CALLS)
         try:
             messages: list[Message] = [

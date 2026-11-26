@@ -21,7 +21,7 @@ PROMPT = PromptMessage("user", "Read the code.")
 
 @pytest.fixture
 def local_config(tmp_path, monkeypatch):
-    for name in ("LLM_PROVIDER", "BASE_URL", "API_KEY", "MODEL"):
+    for name in ("LLM_PROVIDER", "BASE_URL", "API_KEY", "MODEL", "LLM_TIMEOUT_SECONDS", "ASSESSMENT_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
     return tmp_path / ".env"
 
@@ -38,6 +38,35 @@ def test_selects_protocol_from_local_config(local_config, provider, client_type)
     with model_client_from_env(local_config) as route:
         assert isinstance(route, client_type)
         assert route.model == "mac"
+        assert route._client.timeout.read == 180
+        assert route.assessment_timeout_seconds == 600
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_timeout_settings_use_config_and_environment_overrides(local_config, monkeypatch, provider):
+    local_config.write_text(
+        f"LLM_PROVIDER={provider}\nBASE_URL=http://gateway.test\nAPI_KEY=test-key\nMODEL=test\n"
+        "LLM_TIMEOUT_SECONDS=75\nASSESSMENT_TIMEOUT_SECONDS=720\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "210.5")
+    with model_client_from_env(local_config) as route:
+        assert route._client.timeout.read == 210.5
+        assert route._client.timeout.connect == 45
+        assert route.assessment_timeout_seconds == 720
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("LLM_TIMEOUT_SECONDS", "nan"),
+    ("LLM_TIMEOUT_SECONDS", "0"),
+    ("ASSESSMENT_TIMEOUT_SECONDS", "-2"),
+    ("ASSESSMENT_TIMEOUT_SECONDS", "forever"),
+])
+def test_invalid_timeout_reports_setting_name(local_config, name, value):
+    local_config.write_text(f"BASE_URL=http://gateway.test\nAPI_KEY=test-key\nMODEL=test\n{name}={value}\n")
+    with pytest.raises(GatewayError, match=f"^{name} must be a positive finite number of seconds"):
+        with model_client_from_env(local_config):
+            pytest.fail("An invalid timeout must not create a client.")
 
 
 def test_rejects_unknown_protocol(local_config):
@@ -198,3 +227,29 @@ def test_unusable_completion_returns_a_safe_gateway_error(payload):
     ) as sdk:
         with pytest.raises(GatewayError, match=r"^LLM API returned an invalid response\.$"):
             OpenAICompatible(sdk, "mac").complete([PROMPT])
+
+
+@pytest.mark.parametrize(
+    ("sdk_type", "adapter"),
+    [(openai.OpenAI, OpenAICompatible), (anthropic.Anthropic, AnthropicMessages)],
+)
+@pytest.mark.parametrize(("failure", "message"), [
+    (httpx.ReadTimeout, "LLM_TIMEOUT_SECONDS"),
+    (httpx.ConnectTimeout, "Connecting to the LLM API timed out"),
+    (httpx.ConnectError, "Could not connect to the LLM API"),
+    (504, "LLM API reported a timeout"),
+    (524, "LLM API reported a timeout"),
+])
+def test_llm_timeout_reports_which_boundary_failed(sdk_type, adapter, failure, message):
+    def reject(request):
+        if isinstance(failure, int):
+            return httpx.Response(failure, json={"error": {"message": "private upstream details"}})
+        raise failure("private upstream details", request=request)
+
+    with sdk_type(
+        base_url="http://gateway.test", api_key="test-key", max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(reject)),
+    ) as sdk:
+        with pytest.raises(GatewayError, match=message) as captured:
+            adapter(sdk, "model").complete([PROMPT])
+    assert "private upstream details" not in str(captured.value)

@@ -38,6 +38,15 @@ python -m scripts.check_llm
 python -m streamlit run app.py
 ```
 
+For slower models, adjust these optional settings in your local `.env`.
+
+```dotenv
+LLM_TIMEOUT_SECONDS=180
+ASSESSMENT_TIMEOUT_SECONDS=600
+```
+
+`LLM_TIMEOUT_SECONDS` controls how long a model call can wait for network I/O. Connection setup is capped at 45 seconds. `ASSESSMENT_TIMEOUT_SECONDS` controls how long an assessment can start new model turns and tools. Calls in progress keep their transport timeouts. If the gateway reports a timeout such as HTTP 504 or 524, check its upstream timeout separately.
+
 ## Assess a repository
 
 Enter `https://github.com/openai/whisper` at the top of the workspace and select **Run assessment**. The page shows when it is waiting for the model and which evidence tools have finished. Select **Model Documentation** and open a source link at the assessed commit. Use **Download Markdown report** or **Download PDF** to save the assessment. The repository toolbar displays the default branch and pinned commit across workspace pages.

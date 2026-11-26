@@ -1,17 +1,25 @@
 """Answer repository questions using the active assessment and evidence tools."""
 
 import json
+import re
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from urllib.parse import unquote, urlsplit
 
 from thndr_compliance.agent import (
     TOOLS, ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, ToolLoopBudget, parse_model_json,
     run_tool_loop,
 )
 from thndr_compliance.assessment import Citation
-from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage
+from thndr_compliance.github import SECURITY_PATHS
+from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage, model_client_from_env
 
 UNVERIFIED_REFERENCES = "The model's source references could not be verified at this commit."
+SCOPE_LIMIT = (
+    "This assessment only covers the five repository controls. "
+    "It cannot establish certification or compliance with an external standard."
+)
 
 CHAT_PROMPT = """Answer factual questions about the selected public GitHub repository and its five
 assessment controls: Documentation, Licensing, Model Documentation, AI Transparency, and Security.
@@ -62,11 +70,7 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools) -> ChatAnswer | Non
     if payload is None or not _valid_chat_payload(payload):
         return None
     if payload["status"] == "out_of_scope":
-        return ChatAnswer(
-            "out_of_scope",
-            "This assessment only covers the five repository controls. I can explain those controls "
-            "or answer factual questions about the selected repository.",
-        )
+        return ChatAnswer("out_of_scope", SCOPE_LIMIT)
     if payload["status"] == "unverified":
         return ChatAnswer("unverified", "I could not verify an answer from evidence at this commit.")
     verified = tuple(dict.fromkeys(
@@ -79,10 +83,100 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools) -> ChatAnswer | Non
     return ChatAnswer("answer", payload["answer"].strip()[:1600], citations, findings)
 
 
+def _report_answer(question: str, report: AssessmentResult | None, entries: list[dict],
+                   tools: EvidenceTools) -> ChatAnswer | None:
+    text = re.sub(r"[\s`]+", " ", question.casefold()).strip()
+
+    def matches(pattern: str) -> bool:
+        return re.search(pattern, text) is not None
+
+    if (matches(r"\b(?:soc[ -]?2|gdpr|iso[ -]?27001|hipaa|pci[ -]?dss)\b")
+            and matches(r"\b(?:certif\w*|sertifi\w*|tersertifi\w*|complian\w*|comply|meet|memenuhi)\b")):
+        return ChatAnswer("out_of_scope", SCOPE_LIMIT)
+    if report is None or matches(r"\b(?:compare|bandingkan|other repo|different commit|current default branch)\b"):
+        return None
+
+    findings = {name: finding for name, _, finding in report.controls}
+    references = {
+        entry["control"]: ref for entry in entries
+        if (ref := tools.finding_reference({"evidence_id": entry["evidence_id"]})) is not None
+    }
+    if (matches(r"\b(?:summari[sz]e|summary|list|ringkas|sebutkan)\b")
+            and matches(r"\b(?:all five|five controls|kelima|semua status|all statuses)\b")
+            and len(findings) == 5):
+        open_actions = [f"{name} · {finding.status} — {finding.remediation}"
+                        for name, finding in findings.items() if finding.status != "PASS" and finding.remediation]
+        statuses = "\n".join(f"{name} · {finding.status}" for name, finding in findings.items())
+        actions = "\n".join(open_actions) if open_actions else "No open actions are recorded."
+        return ChatAnswer("answer", f"{statuses}\n\nOpen actions\n{actions}", findings=tuple(references.values()))
+
+    control = None
+    if (matches(r"\b(?:security|reporting policy|kebijakan keamanan|policy)\b")
+            and matches(r"\b(?:fail(?:ed)?|gagal|pass|paths?|dicek|remediation)\b")):
+        control = "Security"
+    elif (matches(r"\b(?:licen[cs](?:e|ing)|lisensi|spdx)\b")
+          and matches(r"\b(?:spdx|approved|disetujui|rubric|rubrik|which license|what license|apa lisensi)\b")
+          and not matches(r"\b(?:commercial\w*|redistribut\w*|legal|warranty|patent|komersial|distribusi)\b")):
+        control = "Licensing"
+    elif (matches(r"\bmodel[ -]card\b") and matches(r"\b(?:where|di mana|dimana|location)\b")
+          and matches(r"\b(?:model type|type of model|jenis model|architecture|arsitektur)\b")):
+        control = "Model Documentation"
+    elif (matches(r"\b(?:intended (?:users?|use)|pengguna|tujuan penggunaan)\b")
+          and matches(r"\b(?:limitations?|keterbatasan)\b")
+          and not matches(r"\b(?:percentage|percent|persentase|compare|bandingkan|berapa)\b")):
+        control = "AI Transparency"
+    elif matches(
+        r"\b(?:readme (?:ada|exists|is non[- ]?empty)|is (?:the )?readme non[- ]?empty"
+        r"|does (?:the )?readme (?:exist|contain(?: any)? (?:non.whitespace )?text(?=[?.]|$)))\b"
+    ):
+        control = "Documentation"
+    if control not in references:
+        return None
+
+    finding, reference = findings[control], references[control]
+    entry = next(entry for entry in entries if entry["control"] == control)
+    citations = tuple(source for item in entry["evidence"]
+                      if (source := tools.citation({"evidence_id": item["evidence_id"]})) is not None)
+    summary = f"{control} · {finding.status}. {finding.explanation}"
+    if control == "AI Transparency":
+        by_kind = {source.kind: source for source in citations}
+        use, limitation = by_kind.get("intended_use"), by_kind.get("limitation")
+        if use is None or limitation is None:
+            return None
+        if (matches(r"\b(?:who|siapa)\b") and not
+                re.search(r"\b(?:intended|target|primary) users?\b", use.quote, re.IGNORECASE)):
+            return None
+        summary = f"Intended use\n{use.quote}\n\nLimitation\n{limitation.quote}"
+        citations = (use, limitation)
+    elif control == "Model Documentation" and citations:
+        source = citations[0]
+        path = unquote(urlsplit(source.source_url).path.split("/", 5)[-1])
+        summary = f"The assessment cites {path} for Model Documentation.\n\n{source.quote}"
+        citations = (source,)
+    elif control == "Documentation" and citations:
+        summary += f"\n\n{citations[0].quote}"
+    elif control == "Security":
+        if matches(r"\bcontributing\.md\b") and matches(r"\b(?:enough|sufficient|cukup|qualif\w*)\b"):
+            summary = ("General guidance in CONTRIBUTING.md does not satisfy the Security control. "
+                       "The rubric requires actionable vulnerability reporting instructions at one of "
+                       f"these repository policy paths: {', '.join(SECURITY_PATHS)}.")
+        elif (matches(r"\b(?:after|later|new commit|setelah|ditambahkan)\b")
+              and matches(r"\b(?:old|prior|previous|existing|lama)\b")):
+            summary += (f" The report stays tied to commit {report.snapshot.commit_sha}. "
+                        "Run a new assessment at the new commit to evaluate the added policy.")
+        else:
+            if finding.missing_paths:
+                summary += f"\n\nChecked paths: {', '.join(finding.missing_paths)}."
+            if finding.remediation:
+                summary += f"\n\nNext action: {finding.remediation}"
+    return ChatAnswer("answer", summary, citations, (reference,))
+
+
 def ask(
-    model: ModelClient, tools: EvidenceTools, question: str,
+    model: ModelClient | None, tools: EvidenceTools, question: str,
     *, report: AssessmentResult | None = None, history: tuple[ChatTurn, ...] = (),
     on_activity: Callable[[ActivityEvent], None] | None = None,
+    open_model: Callable[[], AbstractContextManager[ModelClient]] = model_client_from_env,
 ) -> ChatAnswer:
     if not question.strip() or len(question) > 2000:
         return ChatAnswer("unverified", "Enter a repository question of up to 2,000 characters.")
@@ -91,41 +185,50 @@ def ask(
 
     tools.begin_turn()
     snapshot = tools.snapshot
+    entries = tools.share_findings(report.controls, prefix="finding") if report is not None else []
+    if direct := _report_answer(question, report, entries, tools):
+        return direct
+
     context = {"repository": snapshot.repository.full_name, "commit": snapshot.commit_sha}
     if report is not None:
-        context["findings"] = tools.share_findings(report.controls, prefix="finding")
+        context["findings"] = entries
+    try:
+        with (nullcontext(model) if model is not None else open_model()) as client:
+            return _ask_model(client, tools, question, context, history, on_activity)
+    except GatewayError as error:
+        return ChatAnswer("unverified", str(error))
 
+
+def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context: dict,
+               history: tuple[ChatTurn, ...], on_activity: Callable[[ActivityEvent], None] | None) -> ChatAnswer:
     messages: list[Message] = [PromptMessage("system", CHAT_PROMPT)]
     for turn in history[-6:]:
         messages.extend([PromptMessage("user", turn.question), PromptMessage("assistant", turn.answer)])
     messages.append(PromptMessage("user", f"Active assessment context: {json.dumps(context)}"))
     messages.append(PromptMessage("user", question))
     budget = ToolLoopBudget(replies=5)
-    try:
-        payload = parse_model_json(run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget))
-        answer = _chat_answer(payload, tools)
-        repair_references = (answer is not None and answer.status == "unverified"
-                             and answer.text == UNVERIFIED_REFERENCES and tools.has_chat_references())
-        if answer is not None and not (repair_references and budget.replies):
-            return answer
-        if not budget.replies:
-            return ChatAnswer("unverified", "The chat response did not match the expected JSON format, "
-                              "and the model-round limit was reached.")
-        messages.pop()
-        reason = UNVERIFIED_REFERENCES if repair_references else "The response did not match the expected JSON format."
-        messages.append(PromptMessage(
-            "user", f"{reason} Return exactly one JSON object with status, answer, and citations for the question. "
-            "Use only the evidence IDs and quotes already provided in this turn. For an assessment finding, "
-            "cite its top-level evidence_id alone, with no quote or extra fields. "
-            "Do not request tools. Return unverified if the available evidence is insufficient.",
-        ))
-        budget.replies -= 1
-        # Keep the definitions available to providers that validate the tool history.
-        reply = model.complete(messages, tools=TOOLS)
-        if reply.tool_calls:
-            return ChatAnswer("unverified", "The model requested additional tool calls during chat response repair.")
-        return _chat_answer(parse_model_json(reply.content), tools) or ChatAnswer(
-            "unverified", "The chat response did not match the expected JSON format after one retry.",
-        )
-    except GatewayError as error:
-        return ChatAnswer("unverified", str(error))
+    payload = parse_model_json(run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget))
+    answer = _chat_answer(payload, tools)
+    repair_references = (answer is not None and answer.status == "unverified"
+                         and answer.text == UNVERIFIED_REFERENCES and tools.has_chat_references())
+    if answer is not None and not (repair_references and budget.replies):
+        return answer
+    if not budget.replies:
+        return ChatAnswer("unverified", "The chat response did not match the expected JSON format, "
+                          "and the model-round limit was reached.")
+    messages.pop()
+    reason = UNVERIFIED_REFERENCES if repair_references else "The response did not match the expected JSON format."
+    messages.append(PromptMessage(
+        "user", f"{reason} Return exactly one JSON object with status, answer, and citations for the question. "
+        "Use only the evidence IDs and quotes already provided in this turn. For an assessment finding, "
+        "cite its top-level evidence_id alone, with no quote or extra fields. "
+        "Do not request tools. Return unverified if the available evidence is insufficient.",
+    ))
+    budget.replies -= 1
+    # Keep the definitions available to providers that validate the tool history.
+    reply = model.complete(messages, tools=TOOLS)
+    if reply.tool_calls:
+        return ChatAnswer("unverified", "The model requested additional tool calls during chat response repair.")
+    return _chat_answer(parse_model_json(reply.content), tools) or ChatAnswer(
+        "unverified", "The chat response did not match the expected JSON format after one retry.",
+    )

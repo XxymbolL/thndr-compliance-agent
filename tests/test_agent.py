@@ -605,7 +605,7 @@ def test_chat_labels_generated_security_explanation_as_a_finding():
     ])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
-        question = "Why did Security fail?"
+        question = "Explain the finding about vulnerability reporting."
         answer = ask(model, tools, question, report=report)
         rejected_quote = ask(model, tools, question, report=report)
         stale_reference = ask(model, tools, question)
@@ -941,7 +941,7 @@ def test_chat_recovery_keeps_assessment_findings_separate_from_source_citations(
     ])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
-        answer = ask(model, tools, "Why did Security fail?", report=report)
+        answer = ask(model, tools, "Explain the finding about vulnerability reporting.", report=report)
 
     assert answer.status == "answer"
     assert not answer.citations and not tools.activity

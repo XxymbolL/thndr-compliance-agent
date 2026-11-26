@@ -87,7 +87,7 @@ def test_cli_fails_when_model_judgments_do_not_match_labels(monkeypatch, capsys)
     assert evaluate_agent.main() == 1
     output = capsys.readouterr().out
     assert "expected PASS, got UNKNOWN | citations: missing labeled evidence" in output
-    assert "0 passed | 8 mismatched | 0 gateway-blocked | 0 skipped" in output
+    assert "1 passed | 7 mismatched | 0 gateway-blocked | 0 skipped" in output
 
 
 @pytest.mark.parametrize("during_request", [False, True])

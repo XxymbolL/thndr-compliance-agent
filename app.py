@@ -5,7 +5,7 @@ import streamlit as st
 from reportlab.platypus.doctemplate import LayoutError
 
 from thndr_compliance.agent import EvidenceTools, run_assessment
-from thndr_compliance.chat import ChatAnswer, ChatTurn, ask
+from thndr_compliance.chat import ChatTurn, ask
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
 from thndr_compliance.llm import GatewayError, model_client_from_env
 from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
@@ -217,14 +217,10 @@ def _submit_question(repository_url, question, *, on_activity):
         tools = _context(github, repository)
         history = st.session_state.get("chat_history", ())
         activity_start = len(tools.activity)
-        try:
-            with model_client_from_env() as model:
-                answer = ask(
-                    model, tools, question,
-                    report=st.session_state.get("assessment_result"), history=history, on_activity=on_activity,
-                )
-        except GatewayError as error:
-            answer = ChatAnswer("unverified", str(error))
+        answer = ask(
+            None, tools, question, report=st.session_state.get("assessment_result"), history=history,
+            on_activity=on_activity, open_model=model_client_from_env,
+        )
         activity = tuple(tools.activity[activity_start:])
         turn = ChatTurn(question, answer.text, answer.citations, activity, answer.findings)
         st.session_state["chat_history"] = (*history[-19:], turn)

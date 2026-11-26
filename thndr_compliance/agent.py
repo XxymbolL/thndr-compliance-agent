@@ -223,6 +223,9 @@ class EvidenceTools:
         key = value["evidence_id"]
         return self._finding_references.get(key) if isinstance(key, str) else None
 
+    def has_chat_references(self) -> bool:
+        return bool(self._finding_sources or self._finding_references or any(source.text for source in self._seen.values()))
+
     def get_facts(self, *, origin: str) -> tuple[tuple[str, str, Finding], ...]:
         if self._facts is None or (self._refresh_facts and any(f.retrieval_failed for _, _, f in self._facts)):
             self._facts = check_objective_controls(

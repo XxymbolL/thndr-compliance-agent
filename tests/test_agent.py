@@ -603,6 +603,7 @@ def test_chat_labels_generated_security_explanation_as_a_finding():
     model = ScriptedModel([
         ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0"}]}'),
         ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0","quote":"The policy was absent."}]}'),
+        ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0","quote":"The policy was absent."}]}'),
         ModelReply('{"status":"answer","answer":"The policy was absent.","citations":[{"evidence_id":"finding:0"}]}'),
     ])
     with repo_transport() as transport:
@@ -930,7 +931,11 @@ def test_chat_repairs_bad_format_before_assessment_using_pinned_tool_results(fir
     assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in replay)
 
 
-def test_chat_recovery_keeps_assessment_findings_separate_from_source_citations():
+@pytest.mark.parametrize("initial", [
+    "Unreadable response.",
+    '{"status":"answer","answer":"No policy.","citations":[{"evidence_id":"finding:0","quote":"No policy."}]}',
+])
+def test_chat_recovery_keeps_assessment_findings_separate_from_source_citations(initial):
     from thndr_compliance.agent import AssessmentResult, EvidenceTools
     from thndr_compliance.assessment import assess_security
     from thndr_compliance.chat import ask
@@ -938,7 +943,7 @@ def test_chat_recovery_keeps_assessment_findings_separate_from_source_citations(
 
     report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
     model = ScriptedModel([
-        ModelReply("Unreadable response."),
+        ModelReply(initial),
         ModelReply('{"status":"answer","answer":"No reporting policy was found.","citations":[{"evidence_id":"finding:0"}]}'),
     ])
     with repo_transport() as transport:

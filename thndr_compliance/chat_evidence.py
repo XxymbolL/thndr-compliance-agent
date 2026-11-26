@@ -27,6 +27,14 @@ SPELLED_PERCENT = re.compile(
 UNCERTAIN = re.compile(
     r"\b(?:not|no|may|might|could|hypothetical|estimated|assumed|up to|at least|approximately)\b", re.I
 )
+RATE = re.compile(r"\b(?:rates?|tingkat|laju)\b", re.I)
+QUALITATIVE_OUTCOME = re.compile(
+    r"\b(?:worse|better|more frequent|less frequent|more often|less often|more likely|less likely|"
+    r"higher probability|lower probability|higher frequency|lower frequency|"
+    r"occur(?:s|red)?|increase[sd]?|decrease[sd]?|drops?|decline[sd]?|degrad\w*|"
+    r"omit[st]?|fails?|error-prone|reduced|variable|uneven|rare|common|"
+    r"lebih (?:buruk|baik|sering|jarang)|menurun|meningkat)\b", re.I,
+)
 CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:and|but|while|whereas)\s+", re.I)
 STOP = frozenset("""
     a an and are as at be been by can card citation cite did do does exact for from give had has have
@@ -71,10 +79,12 @@ def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...])
         if not claims:
             continue
         terms = _terms(clause) | scope
-        if not terms or (needs_percent and not all(percent for _, percent in claims)):
+        if len(claims) != 1 or not terms or (needs_percent and not all(percent for _, percent in claims)):
             return ()
+        needs_rate = RATE.search(question) or RATE.search(clause)
         for citation in _citation_clauses(citations):
-            if (claims <= _quantities(citation.quote) and terms <= _terms(citation.quote)
+            if (claims == _quantities(citation.quote) and terms <= _terms(citation.quote)
+                    and (not needs_rate or RATE.search(citation.quote))
                     and not UNCERTAIN.search(citation.quote)):
                 selected.append(citation)
                 break
@@ -89,7 +99,8 @@ def qualitative_sources(question: str, citations: tuple[Citation, ...]) -> tuple
     if not terms:
         return ()
     return tuple(dict.fromkeys(source for source in _citation_clauses(citations)
-                               if terms <= _terms(source.quote) and not has_quantity(source.quote)))
+                               if terms <= _terms(source.quote) and QUALITATIVE_OUTCOME.search(source.quote)
+                               and not has_quantity(source.quote)))
 
 
 def _citation_clauses(citations: tuple[Citation, ...]):

@@ -840,3 +840,64 @@ def test_model_json_rejects_incomplete_and_ambiguous_replies(invalid):
     from thndr_compliance.agent import parse_model_json
 
     assert parse_model_json(invalid) is None
+
+
+@pytest.mark.parametrize(("review", "expected"), [
+    ("PASS", "PASS"), ("conflict", "UNKNOWN"), ("timeout", "UNKNOWN"), ("omitted", "UNKNOWN"),
+    ("partial", "FAIL"), ("blocked", "PASS"),
+])
+def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expected):
+    from dataclasses import replace
+    from functools import partial
+
+    import httpx
+    from scripts.evaluate_agent import COMMIT, TREE, _fixture_response
+
+    snapshot = replace(SNAPSHOT, commit_sha=COMMIT, tree_sha=TREE)
+    use = "For interview transcription."
+    limit = "Accuracy drops with overlapping speakers."
+    documents = {"README.md": "# Demo", "model-card.md": f"# Model Card\n{use}\n{limit}"}
+    paths = list(documents)
+    blocked = "docs/restricted.md" if review == "blocked" else None
+    if blocked:
+        documents[blocked] = "Relevant supporting documentation."
+        paths.append(blocked)
+    citations = [{"evidence_id": "file:model-card.md", "kind": kind, "quote": quote}
+                 for kind, quote in (("intended_use", use), ("limitation", limit))]
+    judgment = {"status": "FAIL", "explanation": "The control does not pass.", "citations": citations}
+
+    def verdict(value):
+        return ModelReply(json.dumps({"ai_transparency": value}))
+
+    if review == "timeout":
+        correction = GatewayError("Gateway timed out.")
+    elif review == "omitted":
+        correction = ModelReply("{}")
+    elif review == "partial":
+        correction = verdict(judgment | {"citations": citations[:1]})
+    else:
+        correction = verdict(judgment | {"status": "PASS"}) if review in ("PASS", "blocked") else verdict(judgment)
+    model = ScriptedModel([
+        call("check_repository_facts"),
+        ModelReply("", tuple(ToolCall(f"read-{i}", "read_document", json.dumps({"path": path}))
+                             for i, path in enumerate(paths))),
+        verdict(judgment),
+        correction,
+    ])
+    respond = partial(_fixture_response, snapshot.repository, documents, blocked)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        result = run_assessment(GitHubClient(transport), snapshot, model)
+
+    findings = {name: finding for name, _, finding in result.controls}
+    finding = findings["AI Transparency"]
+    assert finding.status == expected
+    assert findings["Documentation"].status == findings["Licensing"].status == "PASS"
+    assert len(model.requests) == 4
+    assert "conflict" in model.requests[-1][0][-1].content
+    if expected == "UNKNOWN":
+        assert "conflict" in finding.explanation
+        assert not finding.citations
+    if review == "timeout":
+        assert "Gateway timed out" in finding.explanation
+    if expected == "PASS":
+        assert finding.citations[0].source_url == snapshot.file_url("model-card.md", line=2)

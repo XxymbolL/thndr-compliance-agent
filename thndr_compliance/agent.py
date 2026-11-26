@@ -33,6 +33,7 @@ LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.
 JSON_FENCE = re.compile(r"^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", re.I | re.M | re.S)
 JSON_START = re.compile(r"^[ \t]*(?=\{)", re.M)
 UNREADABLE_JSON = "The model's assessment response did not contain a single valid JSON object."
+CONTRADICTORY_FAIL = "The proposed FAIL conflicts with verified citations for every required evidence kind."
 
 TOOLS = (
     Tool(FACTS, "Check README, license, and repository security policy at the assessed commit.",
@@ -496,6 +497,8 @@ def _document_finding(
     kinds = {citation.kind for citation in verified}
     if status == "PASS" and required <= kinds:
         return Finding("PASS", explanation.strip()[:500], verified[0].source_url, verified[0].quote, citations=verified)
+    if status == "FAIL" and required <= kinds:
+        return _unresolved_document(CONTRADICTORY_FAIL, coverage)
     if status in ("FAIL", "UNKNOWN") and not coverage.complete:
         return Finding("UNKNOWN", coverage.blocker(), remediation="Resolve the evidence gap and retry at this commit.")
     if status == "FAIL":
@@ -595,7 +598,8 @@ def _review_document_decisions(
             continue
         proposal = response[key]
         status = proposal.get("status") if isinstance(proposal, dict) else None
-        if status == "PASS" or can_extend or (coverage.complete and status != "UNKNOWN"):
+        if (finding.explanation.startswith(CONTRADICTORY_FAIL) or status == "PASS" or can_extend
+                or (coverage.complete and status != "UNKNOWN")):
             targets[key] = finding.explanation
     if not targets:
         return
@@ -618,16 +622,23 @@ def _review_document_decisions(
     except GatewayError as error:
         coverage = tools.review_coverage()
         blocker = f" {coverage.blocker()}" if not coverage.complete else ""
-        initial_failure = f"{UNREADABLE_JSON} " if response is None else ""
         for key in targets:
+            initial_failure = ""
+            if response is None:
+                initial_failure = f"{UNREADABLE_JSON} "
+            elif targets[key].startswith(CONTRADICTORY_FAIL):
+                initial_failure = f"{CONTRADICTORY_FAIL} "
             decisions[key] = replace(decisions[key],
                                      explanation=f"{initial_failure}Final review stopped: {error}{blocker}")
         return
     corrected = _document_decisions(revised, tools)
+    coverage = tools.review_coverage()
     for key in targets:
         if revised is None or key in revised:
-            decisions[key] = corrected[key]
+            finding = corrected[key]
         else:
-            coverage = tools.review_coverage()
-            blocker = f" {coverage.blocker()}" if not coverage.complete else ""
-            decisions[key] = replace(decisions[key], explanation=f"The final review returned no judgment.{blocker}")
+            finding = _unresolved_document("The final review returned no judgment.", coverage)
+        if (finding.status == "UNKNOWN" and targets[key].startswith(CONTRADICTORY_FAIL)
+                and not finding.explanation.startswith(CONTRADICTORY_FAIL)):
+            finding = replace(finding, explanation=f"{CONTRADICTORY_FAIL} {finding.explanation}")
+        decisions[key] = finding

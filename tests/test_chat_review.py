@@ -276,3 +276,66 @@ def test_qualitative_fallback_supports_paraphrases():
 
     assert answer.status == "answer"
     assert quote in answer.text
+
+
+def test_combined_license_and_security_question_reaches_the_model_with_both_findings():
+    from thndr_compliance.llm import ModelReply
+
+    model = ScriptedModel([ModelReply(
+        '{"status":"answer","answer":"MIT. The Security check inspected the reporting policy paths.",'
+        '"citations":[{"evidence_id":"finding:1"},{"evidence_id":"finding:4"}]}'
+    )])
+    question = "What is the SPDX license, and which paths did the Security check inspect? Cite both findings."
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
+
+    assert len(model.requests) == 1
+    assert "MIT" in answer.text
+    assert tuple(finding.control for finding in answer.findings) == ("Licensing", "Security")
+    assert answer.findings[1].missing_paths == SECURITY_PATHS
+
+
+def test_summary_includes_the_requested_limitations_quote():
+    model = ScriptedModel([GatewayError("The gateway is unavailable.")])
+    question = "List all five statuses and quote one concrete model limitation from this commit."
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
+
+    assert not model.requests
+    assert len(answer.findings) == 5
+    assert answer.citations == reviewer_report().controls[3][2].citations[1:]
+    assert answer.citations[0].quote in answer.text
+
+
+def test_a_repository_fact_for_a_regulatory_review_is_not_a_certification_request():
+    from test_agent import call
+    from thndr_compliance.llm import ModelReply
+
+    quote = "The retention policy removes records after processing."
+    model = ScriptedModel([
+        call("read_document", {"path": "README.md"}),
+        ModelReply('{"status":"answer","answer":"The README describes removing records after processing.",'
+                   '"citations":[{"evidence_id":"file:README.md",'
+                   '"quote":"The retention policy removes records after processing."}]}'),
+    ])
+    question = ("Does the README mention a data retention policy? I’m preparing a GDPR compliance review "
+                "and only need this repository fact.")
+    with repo_transport(extra_documents={"README.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
+
+    assert answer.status == "answer"
+    assert answer.citations == (Citation(SNAPSHOT.file_url("README.md", line=1), quote),)
+    assert len(model.requests) == 2
+
+
+def test_retest_question_explains_the_current_report_and_new_commit_during_an_outage():
+    model = ScriptedModel([GatewayError("The gateway is unavailable.")])
+    question = ("If a maintainer adds a security reporting policy on main after this assessment, "
+                "can I mark the current report as PASS, or do I need to assess a new commit?")
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
+
+    assert not model.requests
+    assert "Security · FAIL" in answer.text and SNAPSHOT.commit_sha in answer.text
+    assert "Run a new assessment at the new commit" in answer.text
+    assert answer.findings[0].control == "Security"

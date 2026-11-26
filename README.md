@@ -143,9 +143,9 @@ The final live run with `deepseek-v4.1-flash` passed all eight labeled cases. It
 
 ### Whisper reviewer chat verification
 
-On 2026-11-26, all ten reviewer questions passed in one Chrome session at Whisper commit `86098128c0b4f24f0e2aa2994de830614b474227`. The live model was `deepseek-v4.1-flash` through OmniRoute. The check covered the README quote, SPDX license, model-card type, separate intended-use and limitation citations, Security paths and actions, report summary, qualitative hallucination evidence, out-of-scope certification, and retest at a new commit. The original Markdown download was byte-for-byte unchanged after the chat.
+On 2026-11-26, all ten reviewer questions passed in one Chrome session at Whisper commit `86098128c0b4f24f0e2aa2994de830614b474227`. The live model was `deepseek-v4.1-flash` through OmniRoute. The check covered the README quote, SPDX license, model-card type, separate intended-use and limitation citations, Security paths and actions, report summary, qualitative hallucination evidence, out-of-scope certification, and retest at a new commit. The final run returned the qualitative hallucination evidence directly from the verified model-card excerpt. The original Markdown download was byte-for-byte unchanged after the chat.
 
-Offline tests exercise the same report questions with an unavailable gateway, validate typed and conflicting references, and verify that chat can return a supported qualitative answer when a requested number is unavailable.
+The full suite passed 187 tests. It covers report questions with an unavailable gateway, typed and conflicting references, and both verified numeric answers and quote-backed qualitative answers.
 
 ### Historical OmniRoute runs
 

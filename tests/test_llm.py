@@ -253,3 +253,53 @@ def test_llm_timeout_reports_which_boundary_failed(sdk_type, adapter, failure, m
         with pytest.raises(GatewayError, match=message) as captured:
             adapter(sdk, "model").complete([PROMPT])
     assert "private upstream details" not in str(captured.value)
+
+
+@pytest.mark.parametrize(
+    ("sdk_type", "adapter", "path", "success"),
+    [
+        (openai.OpenAI, OpenAICompatible, "/v1/chat/completions", {
+            "id": "completion", "object": "chat.completion", "created": 1, "model": "test",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "Verified."},
+                         "finish_reason": "stop"}],
+        }),
+        (anthropic.Anthropic, AnthropicMessages, "/v1/messages", {
+            "id": "msg_example", "type": "message", "role": "assistant", "model": "test",
+            "content": [{"type": "text", "text": "Verified."}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }),
+    ],
+)
+@pytest.mark.parametrize(("status", "headers", "persistent", "attempts"), [
+    (503, {}, False, 2),
+    (503, {"retry-after": "1"}, True, 2),
+    (503, {"retry-after": "120"}, False, 1),
+    (503, {"x-should-retry": "false"}, False, 1),
+    (429, {}, False, 1),
+])
+def test_retries_a_transient_gateway_response_once(
+    monkeypatch, sdk_type, adapter, path, success, status, headers, persistent, attempts,
+):
+    payloads = []
+    delays = []
+    monkeypatch.setattr("thndr_compliance.llm.sleep", delays.append)
+
+    def respond(request):
+        assert request.url.path == path
+        payloads.append(json.loads(request.content))
+        if len(payloads) == 1 or persistent:
+            return httpx.Response(status, headers=headers, json={"error": {"message": "upstream details"}})
+        return httpx.Response(200, json=success)
+
+    base_url = "http://gateway.test/v1" if sdk_type is openai.OpenAI else "http://gateway.test"
+    with sdk_type(base_url=base_url, api_key="test-key", max_retries=0,
+                  http_client=httpx.Client(transport=httpx.MockTransport(respond))) as sdk:
+        model = adapter(sdk, "test")
+        if attempts == 2 and not persistent:
+            assert model.complete([PROMPT], tools=[TOOL]).content == "Verified."
+        else:
+            with pytest.raises(GatewayError, match=rf"^LLM API returned HTTP {status}\.$"):
+                model.complete([PROMPT], tools=[TOOL])
+
+    assert payloads == [payloads[0]] * attempts
+    assert delays == ([float(headers.get("retry-after", 0.5))] if attempts == 2 else [])

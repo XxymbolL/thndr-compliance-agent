@@ -2,12 +2,13 @@
 
 import json
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from time import sleep
+from typing import Any, Literal, Protocol, TypeVar
 
 import anthropic
 import httpx
@@ -16,6 +17,7 @@ from dotenv import dotenv_values
 
 DEFAULT_LLM_TIMEOUT_SECONDS = 180.0
 DEFAULT_ASSESSMENT_TIMEOUT_SECONDS = 600.0
+_Response = TypeVar("_Response")
 
 
 class GatewayError(RuntimeError):
@@ -128,10 +130,22 @@ def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient
                 yield AnthropicMessages(client, values["MODEL"], assessment_timeout_seconds=assessment_seconds)
 
 
-@contextmanager
-def _gateway_request() -> Iterator[None]:
+def _gateway_request(send: Callable[[], _Response]) -> _Response:
     try:
-        yield
+        try:
+            return send()
+        except (openai.APIStatusError, anthropic.APIStatusError) as error:
+            headers = error.response.headers
+            if error.status_code not in (502, 503, 529) or headers.get("x-should-retry") == "false":
+                raise
+            try:
+                delay = float(headers.get("retry-after", "0.5"))
+            except ValueError:
+                delay = -1
+            if not 0 <= delay <= 2:
+                raise
+            sleep(delay)
+            return send()
     except (openai.APIStatusError, anthropic.APIStatusError) as error:
         if error.status_code in (408, 504, 524):
             raise GatewayError(f"LLM API reported a timeout (HTTP {error.status_code}).") from None
@@ -189,10 +203,9 @@ class OpenAICompatible:
         if required_tool:
             options["tool_choice"] = {"type": "function", "function": {"name": required_tool}}
 
-        with _gateway_request():
-            response = self._client.chat.completions.create(
-                model=self.model, messages=history, **options
-            )
+        response = _gateway_request(lambda: self._client.chat.completions.create(
+            model=self.model, messages=history, **options
+        ))
         if not isinstance(response, openai.types.chat.ChatCompletion) or not (
             isinstance(response.choices, list) and response.choices
         ):
@@ -265,10 +278,9 @@ class AnthropicMessages:
         if required_tool:
             options["tool_choice"] = {"type": "tool", "name": required_tool}
 
-        with _gateway_request():
-            response = self._client.messages.create(
-                model=self.model, max_tokens=4096, messages=history, **options
-            )
+        response = _gateway_request(lambda: self._client.messages.create(
+            model=self.model, max_tokens=4096, messages=history, **options
+        ))
         if not isinstance(response, anthropic.types.Message) or not isinstance(response.content, list):
             raise GatewayError("LLM API returned an invalid response.")
 

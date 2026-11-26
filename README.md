@@ -67,13 +67,13 @@ Enter `https://github.com/openai/whisper` at the top of the workspace and select
 
 If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. Both report formats preserve the commit, findings, and evidence coverage from the run that produced them.
 
-The app checks README, licensing, and repository security policy first and includes the verified facts in the initial model request. The agent uses its evidence tools to assess the document controls. If the provider returns an unreadable assessment response, the agent asks once for a valid JSON judgment using the evidence already collected. If the response stays unreadable, the affected controls explain the format error.
+The app checks README, licensing, and repository security policy first and includes the verified facts in the initial model request. The agent uses its evidence tools to assess the document controls. If the provider returns an unreadable assessment response, the agent asks once for a valid JSON judgment using the evidence already collected. If JSON omits a document judgment, the agent requests that judgment in the same bounded review. A judgment that stays missing or unreadable remains UNKNOWN.
 
 When the agent's proposed status conflicts with an objective check, the finding and both exports show an **Agent review** note with the proposed status and the rubric's reason for retaining the published one.
 
 Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** for retrieval steps and **Sources** for verbatim excerpts. Questions such as “Why did Security fail?”, “What SPDX license did the report find?”, and “List all five statuses” can use the saved assessment without a model request. **Assessment findings** shows the published status, explanation, and checked paths where applicable.
 
-For questions that need more evidence, the model can retrieve files at the same commit. If a requested number cannot be verified, chat can still cite a supported qualitative statement. One correction can reuse the evidence from a turn when the response format, references, or supported partial answer need repair. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available.
+For questions that need more evidence, the model can retrieve files at the same commit. Chat checks a quoted value against the requested metric and scope before showing a number. If only a relevant qualitative statement can be verified, chat quotes that statement and identifies the missing measurement. One correction can reuse the evidence from a turn when the response format, references, or supported partial answer need repair. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available.
 
 ## Controls
 
@@ -146,6 +146,12 @@ The final live run with `deepseek-v4.1-flash` passed all eight labeled cases. It
 On 2026-11-26, all ten reviewer questions passed in one Chrome session at Whisper commit `86098128c0b4f24f0e2aa2994de830614b474227`. The live model was `deepseek-v4.1-flash` through OmniRoute. The check covered the README quote, SPDX license, model-card type, separate intended-use and limitation citations, Security paths and actions, report summary, qualitative hallucination evidence, out-of-scope certification, and retest at a new commit. The final run returned the qualitative hallucination evidence directly from the verified model-card excerpt. The original Markdown download was byte-for-byte unchanged after the chat.
 
 The full suite passed 187 tests. It covers report questions with an unavailable gateway, typed and conflicting references, and both verified numeric answers and quote-backed qualitative answers.
+
+### Release verification on 2026-11-27
+
+The clean Python 3.11 suite passed 214 tests. The 16 original pressure cases passed on replay, including all nine previously failing cases. The replay supplies a follow-up fixture response for assessments that now request a correction. Controlled Chrome checks covered the same-commit retry, report downloads, session isolation, judgment recovery, unlinked limitations evidence, and unsupported chat measurements.
+
+The live Whisper verification remains open. OmniRoute returned HTTP 503 for tool calls on the configured model and on alternate routes. The Whisper outage rerun returned six expected responses and four gateway-blocked responses. The assessment preserved two passes and the Security fail. Both document findings remained unknown. A healthy provider is needed to verify live document judgments and model-assisted follow-ups.
 
 ### Historical OmniRoute runs
 

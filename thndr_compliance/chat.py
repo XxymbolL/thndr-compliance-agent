@@ -128,7 +128,10 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
                + r"\s+(?:compliant|certified)\b")
     if matches(standard) and matches(verdict):
         return ChatAnswer("out_of_scope", SCOPE_LIMIT)
-    if report is None or matches(r"\b(?:compare|bandingkan|other repo|different commit|current default branch)\b"):
+    if report is None or matches(
+        r"\b(?:compare|bandingkan|other repo|different commit|current default branch|"
+        r"estimate|calculate|translate|engineering time|perkiraan)\b"
+    ):
         return None
 
     findings = {name: finding for name, _, finding in report.controls}
@@ -180,7 +183,7 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
         control = "Security"
     elif (topics["Licensing"]
           and matches(r"\b(?:spdx|approved|disetujui|rubric|rubrik|which license|what license|apa lisensi)\b")
-          and not matches(r"\b(?:commercial\w*|redistribut\w*|legal|warranty|patent|komersial|distribusi)\b")):
+          and not matches(r"\b(?:commercial\w*|redistribut\w*|legal|warranty|patent|exceptions?|obligations?|komersial|distribusi)\b")):
         control = "Licensing"
     elif (topics["Model Documentation"] and matches(r"\b(?:where|di mana|dimana|location)\b")
           and matches(r"\b(?:model type|(?:type|kind) of model|jenis model|architecture|arsitektur)\b")):
@@ -213,7 +216,9 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
             return None
         summary = f"Intended use\n{use.quote}\n\nLimitation\n{limitation.quote}"
         citations = (use, limitation)
-    elif control == "Model Documentation" and citations:
+    elif control == "Model Documentation":
+        if not citations:
+            return None
         source = citations[0]
         path = unquote(urlsplit(source.source_url).path.split("/", 5)[-1])
         summary = f"The assessment cites {path} for Model Documentation.\n\n{source.quote}"

@@ -84,6 +84,8 @@ def test_report_summary_does_not_open_the_model_client():
     "Does the README contain text about download bandwidth?",
     "Which license is it, and can I use it commercially?",
     "Compare the Security FAIL result with the current default branch.",
+    "List all five statuses and estimate the engineering time to resolve them.",
+    "What is the SPDX license and which exceptions or obligations does it contain?",
 ])
 def test_questions_that_need_more_than_stored_facts_still_reach_the_model(question):
     from thndr_compliance.llm import ModelReply
@@ -343,3 +345,22 @@ def test_retest_question_explains_the_current_report_and_new_commit_during_an_ou
     assert "Security · FAIL" in answer.text and SNAPSHOT.commit_sha in answer.text
     assert "Run a new assessment at the new commit" in answer.text
     assert answer.findings[0].control == "Security"
+
+
+
+def test_model_card_question_without_stored_source_uses_retrieval():
+    from dataclasses import replace
+
+    from thndr_compliance.llm import ModelReply
+
+    report = reviewer_report()
+    controls = list(report.controls)
+    controls[2] = ("Model Documentation", "Identifiable model card", Finding("UNKNOWN", "The model was unavailable."))
+    report = replace(report, controls=tuple(controls))
+    model = ScriptedModel([ModelReply('{"status":"unverified"}')])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Where is the model card, and what kind of model does it describe?", report=report)
+
+    assert len(model.requests) == 1
+    assert answer.status == "unverified"

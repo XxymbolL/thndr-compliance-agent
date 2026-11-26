@@ -3,7 +3,7 @@
 - **Repository** [openai/whisper](https://github.com/openai/whisper)
 - **Default branch** main
 - **Assessed commit** [`86098128c0b4f24f0e2aa2994de830614b474227`](https://github.com/openai/whisper/tree/86098128c0b4f24f0e2aa2994de830614b474227)
-- **Assessed at** 2026-11-25T13:55:05+00:00
+- **Assessed at** 2026-11-26T12:16:25+00:00
 
 ## Summary
 
@@ -21,7 +21,7 @@
 
 The Thndr repository rubric evaluates five controls against public evidence at the assessed commit. Security scope covers reporting policies inside the assessed repository.
 
-Evidence is retrieved through GitHub REST. Python checks Documentation, Licensing, and Security. The model evaluates Model Documentation and AI Transparency, and Python verifies that its citations quote retrieved evidence at the assessed commit. Findings based on missing documentation require full review of the applicable evidence.
+Evidence is retrieved through GitHub REST. The agent proposes all five statuses. Python enforces the objective results for Documentation, Licensing, and Security. For Model Documentation and AI Transparency, Python verifies citations at the assessed commit and requires full review to confirm absence.
 
 - `PASS` means the evidence supports the criterion.
 - `FAIL` means completed checks identified a gap.
@@ -55,11 +55,11 @@ A dedicated model card or a clearly identifiable README model card section descr
 
 **Status** `PASS`
 
-The repository has an identifiable model card with substantive information about Whisper.
+A dedicated model card file \(model-card.md\) describes the model's architecture and capabilities, including its sequence-to-sequence ASR and speech translation function.
 
-[Model card](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L10)
+[Model card](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L31)
 
-> The Whisper models are trained for speech recognition and translation tasks, capable of transcribing speech audio into the text in the language it is spoken \(ASR\) as well as translated into English \(speech translation\).
+> Sequence-to-sequence ASR \(automatic speech recognition\) and speech translation model
 
 ## AI Transparency
 
@@ -67,7 +67,7 @@ Repository documentation states a specific intended use and at least one concret
 
 **Status** `PASS`
 
-The model card states an intended use and a concrete model limitation.
+The model card states a specific intended user group and documents a concrete limitation \(hallucinated text not present in the audio input\).
 
 [Intended use](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L42)
 
@@ -75,7 +75,7 @@ The model card states an intended use and a concrete model limitation.
 
 [Limitation](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L60)
 
-> the predictions may include texts that are not actually spoken in the audio input \(i.e. hallucination\).
+> the predictions may include texts that are not actually spoken in the audio input \(i.e. hallucination\)
 
 ## Security
 

@@ -24,7 +24,7 @@ MODEL=gpt-5.4-mini-2026-03-17
 API_KEY=your-openai-api-key
 ```
 
-OpenAI documents Chat Completions and function calling for this model. The included demo and live evaluation use OmniRoute. Direct OpenAI verification for this submission is pending a direct API key. Verify your setup with the tool-call round trip below. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+OpenAI documents Chat Completions and function calling for this model. Direct OpenAI verification is pending a direct API key. The verified setup uses OmniRoute through its Chat Completions endpoint at `https://je.jerouter.web.id/v1` with model ID `deepseek-v4.1-flash`. For a gateway setup, use your own API key and select a pinned tool-capable model when reproducing the results. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 
 For another provider, use its endpoint, tool-capable model ID, and API key with the matching protocol.
 
@@ -47,17 +47,17 @@ LLM_TIMEOUT_SECONDS=180
 ASSESSMENT_TIMEOUT_SECONDS=600
 ```
 
-`LLM_TIMEOUT_SECONDS` controls how long a model call can wait for network I/O. Connection setup is capped at 45 seconds. `ASSESSMENT_TIMEOUT_SECONDS` controls how long an assessment can start new model turns and tools. Calls in progress keep their transport timeouts. If the gateway reports a timeout such as HTTP 504 or 524, check its upstream timeout separately.
+`LLM_TIMEOUT_SECONDS` sets the network I/O timeout for each request attempt. Connection setup is capped at 45 seconds. The adapter can replay the same request once after HTTP 502, 503, or 529 if the gateway permits a short retry. `ASSESSMENT_TIMEOUT_SECONDS` controls how long an assessment can start new model turns and tools. Calls in progress keep their transport timeouts. HTTP 504 and 524 can also reflect an upstream gateway timeout.
 
 ## Whisper report
 
-The included assessment used OmniRoute with model ID `mac`. It found **4 PASS and 1 FAIL** at commit `86098128c0b4f24f0e2aa2994de830614b474227`. The Security finding records the three checked paths for an in-repository reporting policy.
+The included assessment used OmniRoute with model ID `deepseek-v4.1-flash`. It found **4 PASS, 1 FAIL, and 0 UNKNOWN** at commit `86098128c0b4f24f0e2aa2994de830614b474227`. Security failed because the reporting policy was absent at all three in-repository paths checked by the rubric.
 
 [Download PDF](reports/whisper.pdf) · [Read Markdown](reports/whisper.md)
 
 ## Demo
 
-The follow-up shows the tool activity and a citation about hallucinations at the same commit as the included report.
+The assessment screenshot and both downloads came from the same Chrome session. A separate Chrome session at the same commit shows a model-card quote about hallucinations and the Security follow-up under **Assessment findings**.
 
 [Assessment screenshot](demo/whisper-assessment.png) · [Chat screenshot](demo/whisper-follow-up.png)
 
@@ -67,7 +67,7 @@ Enter `https://github.com/openai/whisper` at the top of the workspace and select
 
 If a finding is **UNKNOWN**, open **Evidence coverage** to see what the model reviewed and what blocked the decision. **Retry at this commit** keeps the assessed revision and retries failed reads. **Run assessment** resolves the current default branch. Both report formats preserve the commit, findings, and evidence coverage from the run that produced them.
 
-If the provider returns an unreadable assessment response, the agent asks once for a valid JSON judgment using the evidence already collected. If the response stays unreadable, the affected controls explain the format error.
+The app checks README, licensing, and repository security policy first and includes the verified facts in the initial model request. The agent uses its evidence tools to assess the document controls. If the provider returns an unreadable assessment response, the agent asks once for a valid JSON judgment using the evidence already collected. If the response stays unreadable, the affected controls explain the format error.
 
 When the agent's proposed status conflicts with an objective check, the finding and both exports show an **Agent review** note with the proposed status and the rubric's reason for retaining the published one.
 

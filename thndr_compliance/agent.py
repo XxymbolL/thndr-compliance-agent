@@ -202,7 +202,7 @@ class EvidenceTools:
             key: value for key, value in self._finding_sources.items() if not key.startswith(f"{prefix}:")
         }
         file_prefix = f"https://github.com/{self.snapshot.repository.full_name}/blob/{self.snapshot.commit_sha}/"
-        for index, (title, _, finding) in enumerate(findings):
+        for index, (title, criterion, finding) in enumerate(findings):
             reference_id = f"{prefix}:{index}"
             source_url = finding.source_url if (finding.source_url or "").startswith(file_prefix) else None
             self._finding_references[reference_id] = FindingReference(
@@ -217,17 +217,36 @@ class EvidenceTools:
                     continue
                 key = f"{prefix}:{index}:{number}"
                 self._finding_sources[key] = citation
-                entries.append({"evidence_id": key, "quote": citation.quote})
-            output.append({"evidence_id": reference_id, "control": title, "status": finding.status,
-                           "explanation": finding.explanation, "missing_paths": finding.missing_paths,
-                           "evidence": entries})
+                entries.append({"evidence_id": key, "quote": citation.quote, "kind": citation.kind,
+                                "path": citation.source_url.removeprefix(file_prefix).partition("#")[0]})
+            output.append({"evidence_id": reference_id, "control": title, "criterion": criterion,
+                           "status": finding.status, "explanation": finding.explanation,
+                           "missing_paths": finding.missing_paths, "remediation": finding.remediation,
+                           "retest": finding.retest, "evidence": entries})
         return output
 
     def finding_reference(self, value: object) -> FindingReference | None:
-        if not isinstance(value, dict) or set(value) != {"evidence_id"}:
+        if not isinstance(value, dict) or not isinstance(key := value.get("evidence_id"), str):
             return None
+        reference = self._finding_references.get(key)
+        if reference is None:
+            return None
+        expected = {"evidence_id": key, "control": reference.control, "status": reference.status,
+                    "quote": reference.explanation}
+        if value.keys() <= expected.keys() and all(
+            field == "quote" and actual is None or actual == expected[field] for field, actual in value.items()
+        ):
+            return reference
+        return None
+
+    def chat_citation(self, value: dict) -> Citation | None:
         key = value["evidence_id"]
-        return self._finding_references.get(key) if isinstance(key, str) else None
+        saved = self._finding_sources.get(key)
+        if saved is not None and value.get("kind") not in (None, saved.kind):
+            return None
+        if value.keys() - {"evidence_id", "quote", "kind"}:
+            return None
+        return self.citation({"evidence_id": key, "quote": value.get("quote")})
 
     def has_chat_references(self) -> bool:
         return bool(self._finding_sources or self._finding_references or any(source.text for source in self._seen.values()))

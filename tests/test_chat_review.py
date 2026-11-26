@@ -95,3 +95,90 @@ def test_questions_that_need_more_than_stored_facts_still_reach_the_model(questi
 
     assert answer.status == "unverified"
     assert len(model.requests) == 1
+
+
+def test_model_can_use_two_labeled_report_quotes_and_a_finding_in_the_same_answer():
+    import json
+
+    from thndr_compliance.llm import ModelReply
+
+    report = reviewer_report()
+    _, _, finding = report.controls[3]
+    quote = finding.citations[0].quote
+    model = ScriptedModel([ModelReply(json.dumps({
+        "status": "answer", "answer": "The model card describes speech researchers and errors in noisy audio.",
+        "citations": [
+            {"evidence_id": "finding:3", "control": "AI Transparency", "status": "PASS", "quote": finding.explanation},
+            {"evidence_id": "finding:3:0", "kind": "intended_use", "quote": quote},
+            {"evidence_id": "finding:3:1", "kind": "limitation"},
+        ],
+    })), ModelReply('{"status":"unverified"}')])
+
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Explain how the card supports the transparency finding.", report=report)
+
+    assert len(model.requests) == 1
+    context = json.loads(model.requests[0][0][-2].content.removeprefix("Active assessment context: "))
+    entry = context["findings"][3]
+    assert [source["kind"] for source in entry["evidence"]] == ["intended_use", "limitation"]
+    assert answer.status == "answer"
+    assert answer.citations == finding.citations
+    assert tuple(reference.control for reference in answer.findings) == ("AI Transparency",)
+
+
+@pytest.mark.parametrize(("reference", "valid"), [
+    ({"evidence_id": "finding:0:0", "quote": "Transcriber"}, True),
+    ({"evidence_id": "finding:3:0", "kind": "limitation"}, False),
+    ({"evidence_id": "finding:3:0", "quote": "Invented text"}, False),
+    ({"evidence_id": "finding:4", "status": "PASS"}, False),
+    ({"evidence_id": "finding:4", "quote": "Invented explanation"}, False),
+    ({"evidence_id": "finding:4", "source_url": "https://example.com/policy"}, False),
+])
+def test_chat_reference_validation_uses_only_matching_assessment_evidence(reference, valid):
+    import json
+
+    from thndr_compliance.llm import ModelReply
+
+    reply = ModelReply(json.dumps({"status": "answer", "answer": "See the reference.", "citations": [reference]}))
+    model = ScriptedModel([reply, reply])
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, "Can you show me one example of supporting evidence?", report=reviewer_report())
+
+    assert answer.status == ("answer" if valid else "unverified")
+    if valid:
+        assert answer.citations == (Citation(SNAPSHOT.file_url("README.md", line=1), "Transcriber"),)
+    else:
+        assert not answer.citations and not answer.findings
+
+
+def test_missing_number_preserves_the_supported_qualitative_answer():
+    import json
+
+    from test_agent import call
+
+    from thndr_compliance.llm import ModelReply, ToolResult
+
+    quote = "Errors may be more frequent with overlapping speech."
+    question = "Berapa persentase error? Jika angkanya tidak ada, apa yang bisa diverifikasi?"
+    model = ScriptedModel([
+        call("read_document", {"path": "reports/eval.md"}),
+        ModelReply('{"status":"unverified"}'),
+        ModelReply(json.dumps({
+            "status": "answer",
+            "answer": f"I could not verify a percentage for overlapping speech. {quote}",
+            "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}],
+        })),
+    ])
+    with repo_transport(extra_documents={"reports/eval.md": quote}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, question)
+
+    assert answer.status == "answer"
+    assert "could not verify a percentage" in answer.text and quote in answer.text
+    assert answer.citations == (Citation(SNAPSHOT.file_url("reports/eval.md", line=1), quote),)
+    assert len(model.requests) == 3 and len(tools.activity) == 1
+    messages = model.requests[-1][0]
+    assert "supported part" in messages[-1].content
+    assert any(isinstance(message, ToolResult) for message in messages)

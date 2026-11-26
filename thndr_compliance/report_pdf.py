@@ -93,11 +93,11 @@ def _styles() -> dict[str, ParagraphStyle]:
                                 leading=23, spaceAfter=8),
         "action_heading": ParagraphStyle("ActionHeading", parent=body, fontName=SEMIBOLD,
                                          spaceAfter=1, keepWithNext=True),
-        "finding": ParagraphStyle("Finding", parent=body, fontName=SEMIBOLD, fontSize=14, leading=18,
+        "finding": ParagraphStyle("Finding", parent=body, fontName=SEMIBOLD, fontSize=14, leading=17,
                                   spaceAfter=3, keepWithNext=True),
-        "criterion": ParagraphStyle("Criterion", parent=body, textColor=MUTED, spaceAfter=3,
+        "criterion": ParagraphStyle("Criterion", parent=body, textColor=MUTED, spaceAfter=2,
                                     keepWithNext=True),
-        "detail": ParagraphStyle("Detail", parent=body, spaceAfter=4),
+        "detail": ParagraphStyle("Detail", parent=body, spaceAfter=3),
         "label": ParagraphStyle("Label", parent=body, fontName=SEMIBOLD, fontSize=10, leading=13.2,
                                 spaceAfter=2, keepWithNext=True),
         "small": ParagraphStyle("Small", parent=body, fontSize=10, leading=13.2, spaceAfter=2),
@@ -199,7 +199,7 @@ def _findings(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
     story = [Paragraph("Findings", styles["section"])]
     for title, criterion, finding in result.controls:
         story.extend([
-            _rule(),
+            _rule(before=3, after=3),
             Paragraph(f'{_text(title)} <font color="{NAVY.hexval()}" size="10">&nbsp;&nbsp;{finding.status}</font>',
                       styles["finding"]),
             Paragraph(f"<b>Criterion</b> {_text(criterion)}", styles["criterion"]),

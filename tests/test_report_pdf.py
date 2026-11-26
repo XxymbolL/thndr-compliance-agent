@@ -107,3 +107,43 @@ def test_short_coverage_groups_keep_both_paths_on_one_row():
 
     page = PdfReader(BytesIO(render_pdf(result))).pages[-1]
     assert "Reviewed in full README.md · model-card.md" in " ".join(page.extract_text().split())
+
+
+def test_short_coverage_fits_with_five_typical_findings():
+    from thndr_compliance.agent import CONTROL_DEFINITIONS
+    from thndr_compliance.assessment import DOCUMENTATION_CRITERION, LICENSING_CRITERION, SECURITY_CRITERION
+
+    snapshot = RepositorySnapshot(Repository("example", "transcriber"), "main", "a" * 40)
+    card, transparency = CONTROL_DEFINITIONS
+    readme = snapshot.file_url("README.md", line=1)
+    card_url = snapshot.file_url("model-card.md", line=3)
+    use_url = snapshot.file_url("model-card.md", line=12)
+    limitation_url = snapshot.file_url("model-card.md", line=18)
+    result = AssessmentResult(snapshot, (
+        ("Documentation", DOCUMENTATION_CRITERION,
+         Finding("PASS", "The README at the assessed commit contains non-whitespace text.", readme, "# Transcriber")),
+        ("Licensing", LICENSING_CRITERION,
+         Finding("PASS", "GitHub identifies the repository license as MIT.", snapshot.file_url("LICENSE"))),
+        (card[1], card[2],
+         Finding("PASS", "The model card describes the model's architecture, training data, and measured performance. "
+                 "It also describes changes in recognition accuracy across several evaluation conditions.",
+                 citations=(Citation(card_url, "Sequence-to-sequence speech recognition and translation model.",
+                                     "model_card"),))),
+        (transparency[1], transparency[2],
+         Finding("PASS", "The card describes an intended use for transcription and identifies concrete limitations "
+                 "including spurious output and lower accuracy for some languages.",
+                 citations=(
+                     Citation(use_url, "This model is intended for researchers studying how offline transcription "
+                                       "systems generalize across recordings from different sources.", "intended_use"),
+                     Citation(limitation_url, "The model can generate words that were absent from the source audio.",
+                              "limitation"),
+                 ))),
+        ("Security", SECURITY_CRITERION, assess_security(snapshot, None)),
+    ), (), coverage=ReviewCoverage(("README.md", "model-card.md"), (), (), (), ()))
+
+    pages = PdfReader(BytesIO(render_pdf(result))).pages
+    assert len(pages) == 2
+    details = " ".join(pages[1].extract_text().split())
+    assert "Findings" in details
+    assert "Evidence coverage" in details
+    assert "Reviewed in full README.md · model-card.md" in details

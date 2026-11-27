@@ -113,10 +113,12 @@ def audit_answer(question: str, tools: EvidenceTools, report: AssessmentResult |
     hiring = "ai transparency" in text and bool(re.search(r"\b(?:hiring|job applicants?|employment)\b", text))
     diarization = "diarization" in text and ("classification" in text or "personality" in text)
     observed = "lower accuracy" in text and "hallucinat" in text and "observed" in text and "hypothesized" in text
-    privacy = bool(re.search(r"\b(?:consent|persetujuan)\b", text))
-    provenance = bool(re.search(r"\b(?:data origin|training data|data latih|training audio)\b", text))
-    if not (license_table or hiring or diarization or observed or privacy and provenance
-            or privacy and "recording" in text and ("assessment" in text or "model card" in text)):
+    provenance = bool(re.search(r"\b(?:data origin|training data|training audio)\b", text))
+    consent_question = "consent" in text and (
+        "gdpr" in text and provenance
+        or not provenance and "recording" in text and ("assessment" in text or "model card" in text)
+    )
+    if not (license_table or hiring or diarization or observed or consent_question):
         return None
 
     sentences = _sentences(tools, readme=license_table, on_activity=on_activity)
@@ -175,15 +177,6 @@ def audit_answer(question: str, tools: EvidenceTools, report: AssessmentResult |
         return AuditAnswer(
             f"- GDPR attestation is outside the five-control rubric.\n- Documented data origin: {origin.quote}\n"
             f"- Recording consent caution: {consent.quote}", (origin, consent),
-        )
-    if origin and ("bahasa indonesia" in text or "data latih" in text):
-        provenance_text = ("audio dan transkrip yang dikumpulkan dari internet."
-                           if re.search(r"audio.+transcripts?.+collected from the internet", origin.quote, re.I)
-                           else f"«{origin.quote}»")
-        return AuditAnswer(
-            f"- Asal data latih menurut model card: {provenance_text}\n"
-            "- Informasi itu tidak membuktikan persetujuan untuk setiap rekaman atau keseimbangan representasi.",
-            (origin,),
         )
     if consent and not provenance:
         return AuditAnswer(

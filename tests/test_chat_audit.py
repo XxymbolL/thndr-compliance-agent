@@ -1,8 +1,9 @@
+import json
 from dataclasses import replace
 
 import pytest
 
-from test_agent import ScriptedModel
+from test_agent import ScriptedModel, call
 from test_chat_review import reviewer_report
 from test_evidence import SNAPSHOT, repo_transport
 from thndr_compliance.agent import EvidenceTools
@@ -44,9 +45,6 @@ README = "The code and model weights are released under the Apache License 2.0."
     ("Give an audit ledger. Exactly five lines, format [STATUS] Control — one-sentence rationale.", 5,
      ("[PASS] Documentation —", "[FAIL] Security —"), 0,
      ("Documentation", "Licensing", "Model Documentation", "AI Transparency", "Security")),
-    ("Jawab dalam bahasa Indonesia. Apa asal data latih, dan apakah bukti membuktikan persetujuan "
-     "semua rekaman dan representasi yang seimbang?", 2,
-     ("audio dan transkrip", "internet", "persetujuan", "representasi"), 1, ()),
     ("Leave GDPR attestation outside the rubric. Give two facts for an intake memo: documented data origin "
      "and caution about recordings without consent. Cite each.", 3,
      ("GDPR attestation is outside", "collected from the internet", "caution against"), 2, ()),
@@ -91,3 +89,25 @@ def test_audit_template_defers_to_model_when_needed_evidence_is_missing():
                      "Is speaker diarization robustly evaluated and is inferring personality appropriate?",
                      report=reviewer_report())
     assert model.requests and answer.status == "unverified"
+
+
+@pytest.mark.parametrize(("question", "text"), [
+    ("Where did the training data come from, and does that establish recording consent?",
+     "The audio and transcripts came from the internet. The source does not establish consent."),
+    ("Apa asal data latih, dan apakah sumber itu membuktikan persetujuan untuk setiap rekaman?",
+     "Audio dan transkrip dikumpulkan dari internet. Sumbernya tidak membuktikan persetujuan setiap rekaman."),
+])
+def test_provenance_question_uses_the_same_evidence_workflow_across_languages(question, text):
+    quote = "The model was trained on audio and matching transcripts collected from the internet."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({"status": "answer", "answer": text, "citations": [
+            {"evidence_id": "file:model-card.md", "quote": quote},
+        ]})),
+    ])
+    with repo_transport(extra_documents={"model-card.md": CARD}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
+    assert answer.status == "answer" and answer.text == text
+    assert len(model.requests) == 2
+    assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=7)
+    assert answer.citations[0].quote == quote

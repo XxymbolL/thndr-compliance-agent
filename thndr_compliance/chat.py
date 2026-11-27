@@ -59,7 +59,7 @@ containing its value, units, measured metric, and requested subgroup. Use the sa
 question when the source supports them. The app will render the verified quote and the
 numeric evidence limit. Choose the shortest quote that retains qualifiers such as "may". Use
 unverified when you cannot support any requested part. Never infer repository-wide absence from
-ranked search. Reply in the language of the question.
+ranked search. Follow any language preference stated by the user. Keep source quotes verbatim.
 Return one JSON object with status (answer, partial, unverified, or out_of_scope), answer, and citations.
 For status answer, cite each material claim with the appropriate ID. For a finding or a saved quote,
 copy only its evidence_id into a citation object. The top-level ID refers to the finding. For source
@@ -315,13 +315,6 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
         citations = (source,)
     elif control == "Documentation" and citations:
         summary += f"\n\n{citations[0].quote}"
-    elif control == "Licensing" and matches(r"\b(?:bahasa indonesia|lisensi)\b"):
-        conclusion = {
-            "PASS": "Lisensi teridentifikasi dan disetujui oleh rubrik.",
-            "FAIL": "Temuan lisensi tidak memenuhi rubrik.",
-            "UNKNOWN": "Lisensi yang berlaku belum dapat diverifikasi.",
-        }[reference.status]
-        summary = f"Lisensi [{reference.status}]. {conclusion} {reference.explanation}"
     elif control == "Security":
         if matches(r"\bcontributing\.md\b") and matches(r"\b(?:enough|sufficient|cukup|qualif\w*|resolve)\b"):
             summary = ("General guidance in CONTRIBUTING.md does not satisfy the Security control. "

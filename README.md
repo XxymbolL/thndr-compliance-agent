@@ -11,7 +11,7 @@ Run the setup from the repository root with Python 3.11 or later. The example us
 ```sh
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e .
 test -f .env || cp .env.example .env
 ```
 
@@ -98,10 +98,11 @@ A dedicated in-repo model card or a clearly identifiable model card section in t
 ## Tests and design
 
 ```sh
+python -m pip install -e '.[dev]'
 python -m pytest
 ```
 
-Tests cover GitHub errors, pinned document retrieval, both model protocols, the tool loop, search, citation validation, chat isolation, and Markdown rendering. The suite uses mock HTTP responses. The gateway check above is a separate live test.
+Tests cover GitHub errors, pinned document retrieval, both model protocols, the tool loop, search, citation validation, chat isolation, and Markdown rendering. The suite uses mock HTTP responses and runs on demand before release. The application startup command does not run it. The gateway check above is a separate live test.
 
 See the [architecture](docs/architecture.md) for the C4 diagrams, tool flow, evidence coverage, and design decisions.
 

@@ -3,7 +3,7 @@
 - **Repository** [openai/whisper](https://github.com/openai/whisper)
 - **Default branch** main
 - **Assessed commit** [`86098128c0b4f24f0e2aa2994de830614b474227`](https://github.com/openai/whisper/tree/86098128c0b4f24f0e2aa2994de830614b474227)
-- **Assessed at** 2026-11-27T16:49:54+00:00
+- **Assessed at** 2026-11-27T17:44:19+00:00
 
 ## Summary
 
@@ -55,7 +55,7 @@ A dedicated model card or a clearly identifiable README model card section descr
 
 **Status** `PASS`
 
-The repository contains a dedicated model card file \(model-card.md\) clearly labeled "Model Card: Whisper", which describes the model's architecture and task as a sequence-to-sequence ASR and speech translation model.
+The model card describes the model's task, capabilities, or architecture.
 
 [Model card](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L31)
 
@@ -67,15 +67,15 @@ Repository documentation states a specific intended use and at least one concret
 
 **Status** `PASS`
 
-The model card states the primary intended users of the models \(AI researchers studying robustness, generalization, capabilities, biases, and constraints\) and provides a concrete limitation on reliability \(weakly supervised training may produce hallucinated text not actually spoken in the audio\).
+Repository documentation describes an intended use and a concrete model limitation.
 
 [Intended use](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L42)
 
 > The primary intended users of these models are AI researchers studying the robustness, generalization, capabilities, biases, and constraints of the current model.
 
-[Limitation](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L60)
+[Limitation](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L46)
 
-> because the models are trained in a weakly supervised manner using large-scale noisy data, the predictions may include texts that are not actually spoken in the audio input \(i.e. hallucination\).
+> We recommend against use in high-risk domains like decision-making contexts, where flaws in accuracy can lead to pronounced flaws in outcomes.
 
 ## Security
 
@@ -103,8 +103,14 @@ Applies to Model Documentation and AI Transparency on this assessment run.
 
 - README.md
 - model-card.md
+
+**Partially reviewed**
+
 - CHANGELOG.md
 - data/README.md
+
+**Not reviewed**
+
 - requirements.txt
 
 **Discovery and limits**

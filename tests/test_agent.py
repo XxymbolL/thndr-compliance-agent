@@ -762,7 +762,9 @@ def test_negative_judgment_requires_successful_inventory(query, inventory_status
     assert any("inventory" in issue.lower() for issue in result.coverage.issues)
 
 
-@pytest.mark.parametrize("case", ["stable_diffusion", "maintainer", "benchmark", "verifier_unavailable"])
+@pytest.mark.parametrize("case", [
+    "stable_diffusion", "maintainer", "benchmark", "verifier_unavailable", "malformed_verifier",
+])
 def test_document_controls_cross_check_citation_meaning(case):
     # Excerpts from CompVis/stable-diffusion at 21f890f9da3cfbeaba8e2ac3c425ee9e998d5229.
     card = "Stable_Diffusion_v1_Model_Card.md" if case == "stable_diffusion" else "model-card.md"
@@ -780,15 +782,18 @@ def test_document_controls_cross_check_citation_meaning(case):
             {"evidence_id": f"file:{card}", "kind": kind, "quote": quote} for kind, quote in claims
         ]}
 
+    verification = approvals(case != "maintainer", case != "maintainer", case != "benchmark")
+    if case == "verifier_unavailable":
+        verification = GatewayError("Verifier unavailable.")
+    if case == "malformed_verifier":
+        verification = ModelReply("Both passages look relevant.")
     model = ScriptedModel([
         call("read_document", {"path": card}),
         ModelReply(json.dumps({
             "model_documentation": judgment(("model_card", description)),
             "ai_transparency": judgment(("intended_use", use), ("limitation", limitation)),
         })),
-        GatewayError("Verifier unavailable.") if case == "verifier_unavailable" else ModelReply(json.dumps({
-            "0": case != "maintainer", "1": case != "maintainer", "2": case != "benchmark",
-        })),
+        verification,
     ])
     with repo_transport(objective=True, extra_documents={card: text}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -796,6 +801,7 @@ def test_document_controls_cross_check_citation_meaning(case):
     expected = {
         "stable_diffusion": ["PASS", "PASS"], "maintainer": ["UNKNOWN", "UNKNOWN"],
         "benchmark": ["PASS", "UNKNOWN"], "verifier_unavailable": ["UNKNOWN", "UNKNOWN"],
+        "malformed_verifier": ["UNKNOWN", "UNKNOWN"],
     }[case]
     assert [finding.status for _, _, finding in result.controls][2:4] == expected
     assert len(model.requests) == 3
@@ -803,6 +809,8 @@ def test_document_controls_cross_check_citation_meaning(case):
     assert not tools and len(messages) == 2
     assert all(quote in messages[-1].content for quote in (description, use, limitation))
     assert "Draft assertion." not in messages[-1].content
+    if case == "malformed_verifier":
+        assert "invalid response" in result.controls[2][2].explanation
     if case == "stable_diffusion":
         assert result.controls[2][2].source_url == SNAPSHOT.file_url(card, line=2)
         assert result.controls[3][2].citations[-1].source_url == SNAPSHOT.file_url(card, line=5)

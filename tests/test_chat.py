@@ -425,3 +425,26 @@ def test_qualitative_quote_survives_rejection_of_a_broader_absence_claim():
     assert quote in answer.text and "I could not verify Spanish hallucination rate" in answer.text
     assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=2)
     assert len(model.requests) == 3
+
+
+def test_requested_fallback_displays_the_whole_qualifying_statement():
+    fragment = "This may result from the training data."
+    passage = f"The model may hallucinate on noisy recordings. {fragment}"
+    question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({
+            "status": "answer",
+            "parts": [{
+                "text": "The model may hallucinate on noisy recordings.",
+                "citations": [{"evidence_id": "file:model-card.md", "quote": fragment}],
+            }],
+            "unanswered": ["Spanish hallucination rate"],
+        })),
+        approvals(True, True),
+    ])
+    with repo_transport(extra_documents={"model-card.md": passage}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+
+    assert passage in answer.text
+    assert [source.quote for source in answer.citations] == [passage]

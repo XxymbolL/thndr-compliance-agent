@@ -236,12 +236,16 @@ def _verified_answer(model: ModelClient, draft: _Draft, tools: EvidenceTools, qu
         failure = f"Claim verification could not finish. {error}"
     accepted = [part for index, part in enumerate(candidates) if index in supported]
     incomplete = draft.incomplete or len(accepted) != len(draft.parts)
-    if not any(part.citations for part in accepted):
-        for index, part in enumerate(fallbacks, start=len(candidates)):
-            if index in supported:
-                accepted.append(part)
-                incomplete = True
-                break
+    for index, fallback in enumerate(fallbacks, start=len(candidates)):
+        if index not in supported:
+            continue
+        replacement = fallback.citations[0]
+        accepted = [fallback, *(part for part in accepted if part.findings or any(
+            source.source_url != replacement.source_url or source.quote not in replacement.quote
+            for source in part.citations
+        ))]
+        incomplete = True
+        break
     notes = list(dict.fromkeys(part.text for part in accepted))
     notes.extend(f"I could not verify {topic} at this commit." for topic in draft.unanswered)
     if failure:

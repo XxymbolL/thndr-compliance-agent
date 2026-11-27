@@ -236,6 +236,11 @@ class EvidenceTools:
                            "retest": finding.retest, "evidence": entries})
         return output
 
+    @property
+    def has_shared_evidence(self) -> bool:
+        return bool(self._finding_sources or self._finding_references
+                    or any(source.text for source in self._seen.values()))
+
     def finding_reference(self, evidence_id: str) -> FindingReference | None:
         return self._finding_references.get(evidence_id)
 
@@ -709,7 +714,8 @@ def _verify_document_decisions(
     if not entries:
         return
     checks = [
-        {"criterion": citation.kind, "quote": citation.quote, "context": tools.citation_context(citation)}
+        {"criterion": citation.kind, "repository": tools.snapshot.repository.full_name,
+         "source": citation.source_url, "quote": citation.quote, "context": tools.citation_context(citation)}
         for _, citation in entries
     ]
     reason = "The cited passages did not establish the required evidence."

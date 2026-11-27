@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from test_agent import ScriptedModel, call
+from test_agent import ScriptedModel, approvals, call
 from test_evidence import SNAPSHOT, repo_transport
 from thndr_compliance.agent import AssessmentResult, EvidenceTools
 from thndr_compliance.assessment import assess_security
@@ -12,13 +12,16 @@ from thndr_compliance.github import GitHubClient, SECURITY_PATHS
 from thndr_compliance.llm import GatewayError, ModelReply, ToolCall, ToolResult
 
 
+def answer_reply(text, *references):
+    return ModelReply(json.dumps({"status": "answer", "parts": [{"text": text, "citations": list(references)}]}))
+
+
 def test_question_first_chat_uses_tools_and_verifies_sources():
     model = ScriptedModel([
         call("read_document", {"path": "reports/eval.md"}),
-        ModelReply(json.dumps({
-            "status": "answer", "answer": "The evaluation document discusses limitations.",
-            "citations": [{"evidence_id": "file:reports/eval.md", "quote": "Limitations are documented here."}],
-        })),
+        answer_reply("The evaluation document discusses limitations.",
+                     {"evidence_id": "file:reports/eval.md", "quote": "Limitations are documented here."}),
+        approvals(True),
     ])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
@@ -70,10 +73,7 @@ def test_follow_up_can_reuse_a_verified_assessment_finding():
     report = AssessmentResult(SNAPSHOT, (("AI Transparency", "Use and limitation", Finding(
         "PASS", "The limitation is described.", citations=(Citation(source, "Accuracy can fall."),)
     )),), ())
-    model = ScriptedModel([ModelReply(json.dumps({
-        "status": "answer", "answer": "Accuracy can fall.",
-        "citations": [{"evidence_id": "finding:0:0"}],
-    }))])
+    model = ScriptedModel([answer_reply("Accuracy can fall.", {"evidence_id": "finding:0:0"}), approvals(True)])
 
     observed = []
     with repo_transport() as transport:
@@ -174,14 +174,15 @@ def test_streamlit_keeps_tool_activity_with_its_turn_and_repository(monkeypatch)
 
 @pytest.mark.parametrize("first_reply", [
     "Malformed output.",
-    '{"status":"answer","answer":"Unsupported","citations":[{"evidence_id":"file:reports/eval.md","quote":"Invented"}]}',
+    answer_reply("Unsupported", {"evidence_id": "file:reports/eval.md", "quote": "Invented"}).content,
 ])
 def test_chat_repairs_invalid_reply_using_pinned_tool_results(first_reply):
     quote = "Limitations are documented here."
-    reply = {"status": "answer", "answer": quote,
-             "citations": [{"evidence_id": "file:reports/eval.md", "quote": quote}]}
     model = ScriptedModel([
-        call("read_document", {"path": "reports/eval.md"}), ModelReply(first_reply), ModelReply(json.dumps(reply)),
+        call("read_document", {"path": "reports/eval.md"}),
+        ModelReply(first_reply),
+        answer_reply(quote, {"evidence_id": "file:reports/eval.md", "quote": quote}),
+        approvals(True),
     ])
     observed = []
     with repo_transport() as transport:
@@ -191,9 +192,9 @@ def test_chat_repairs_invalid_reply_using_pinned_tool_results(first_reply):
     assert answer.status == "answer"
     assert answer.citations[0].source_url == SNAPSHOT.file_url("reports/eval.md", line=1)
     assert not answer.findings
-    assert len(model.requests) == 3
+    assert len(model.requests) == 4
     assert len(observed) == 1 and observed == tools.activity
-    replay = model.requests[-1][0]
+    replay = model.requests[2][0]
     assert any(isinstance(message, ToolResult) and quote in message.content for message in replay)
     assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in replay)
 
@@ -213,6 +214,8 @@ def test_chat_repair_does_not_exceed_the_turn_budget():
 @pytest.mark.parametrize("target", [
     "https://github.com/example/other",
     "repository example/other",
+    "example/other",
+    "tag v0.4.0",
     "https://github.com/example/research/commit/" + "b" * 40,
     "commit " + "b" * 7,
     "branch `release`",
@@ -228,31 +231,25 @@ def test_explicit_other_repository_or_revision_is_out_of_scope(target):
     assert not tools.activity
 
 
-def test_security_follow_up_uses_model_and_displays_the_saved_finding():
+@pytest.mark.parametrize("verdict", [approvals(False), GatewayError("Verifier unavailable.")])
+def test_security_follow_up_keeps_the_saved_finding_when_prose_cannot_be_verified(verdict):
     report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
-    model = ScriptedModel([
-        ModelReply(json.dumps({
-            "status": "answer",
-            "answer": "The control passed.",
-            "citations": [{"evidence_id": "finding:0"}],
-        })),
-    ])
+    model = ScriptedModel([answer_reply("The control passed.", {"evidence_id": "finding:0"}), verdict])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         answer = ask(model, tools, "Why did Security fail?", report=report)
 
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2
     assert not answer.citations
     assert len(answer.findings) == 1
     finding = answer.findings[0]
     assert (finding.control, finding.status, finding.missing_paths) == ("Security", "FAIL", SECURITY_PATHS)
-    assert "Security · FAIL" in answer.text
-    assert "passed" not in answer.text
+    assert "The control passed." not in answer.text
 
 
 def test_unknown_finding_id_is_not_reused_across_turns():
     report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
-    reply = ModelReply('{"status":"answer","answer":"No policy.","citations":[{"evidence_id":"finding:0"}]}')
+    reply = ModelReply('{"status":"answer","findings":["finding:0"]}')
     model = ScriptedModel([reply, reply, reply])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
@@ -261,3 +258,147 @@ def test_unknown_finding_id_is_not_reused_across_turns():
 
     assert answer.status == "unverified"
     assert not answer.findings
+
+
+def test_chat_recovers_a_qualitative_answer_and_withholds_an_unsupported_measurement():
+    quote = "The model may add words that were never spoken."
+    question = "What is the Spanish hallucination rate? If unavailable, quote the general limitation."
+    reference = {"evidence_id": "file:model-card.md", "quote": quote}
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply('{"status":"unverified"}'),
+        ModelReply(json.dumps({
+            "status": "answer",
+            "parts": [
+                {"text": "It guarantees 99% accuracy for Spanish.", "citations": [reference]},
+                {"text": "The card documents a general risk of extra words.", "citations": [reference]},
+            ],
+            "unanswered": ["Spanish hallucination rate"],
+        })),
+        approvals(True),  # Only the qualitative part should reach the verifier.
+    ])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+
+    assert answer.status == "answer"
+    assert "general risk" in answer.text and "Spanish hallucination rate" in answer.text
+    assert "99%" not in answer.text
+    assert answer.citations[0].quote == quote
+    messages, tools = model.requests[-1]
+    assert not tools
+    assert len(json.loads(messages[-1].content)) == 1
+
+
+def test_numeric_claim_is_rendered_as_the_verified_qualified_passage():
+    quote = "Accuracy was 99% on a small English-only evaluation."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({
+            "status": "answer",
+            "parts": [{"text": "It scored 99% on this evaluation.", "citations": [
+                {"evidence_id": "file:model-card.md", "quote": quote},
+            ]}],
+        })),
+        approvals(True),
+    ])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "What accuracy was measured?")
+
+    assert answer.text == quote
+    assert answer.citations[0].quote == quote
+
+
+def test_mixed_follow_up_displays_supported_prose_and_canonical_finding():
+    from streamlit.testing.v1 import AppTest
+    from thndr_compliance.chat import ChatTurn
+
+    report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
+    reference = {"evidence_id": "finding:0"}
+    supported = "This finding does not establish whether known vulnerabilities exist."
+    invented = "It establishes that at least one vulnerability is unpatched."
+    model = ScriptedModel([
+        ModelReply(json.dumps({
+            "status": "answer",
+            "parts": [
+                {"text": supported, "citations": [reference]},
+                {"text": invented, "citations": [reference]},
+            ],
+            "findings": ["finding:0"],
+        })),
+        approvals(True, False),
+    ])
+    question = "What does Security FAIL mean? Does it establish known unpatched vulnerabilities?"
+    with repo_transport() as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, question, report=report)
+    assert answer.findings[0].status == "FAIL"
+    assert supported in answer.text and invented not in answer.text
+
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+    app.session_state["review_tools"] = tools
+    app.session_state["chat_history"] = (ChatTurn(question, answer.text, answer.citations, (), answer.findings),)
+    app.text_input[0].set_value("https://github.com/example/research")
+    app.radio(key="workspace_page").set_value("Chat").run()
+    rendered = [element.value for element in app.text]
+    assert not app.exception
+    assert supported in "\n".join(rendered)
+    assert "Security · FAIL" in rendered
+
+
+def test_later_chat_turns_retry_failed_reads_and_reuse_successes():
+    from thndr_compliance.github import DocumentEvidence, FileInventory, GitHubError
+
+    path = "model-card.md"
+    quote = "The model can omit words."
+    requests = []
+
+    class GitHub:
+        def list_files(self, snapshot):
+            assert snapshot == SNAPSHOT
+            return FileInventory(frozenset({path}), True)
+
+        def get_readme(self, snapshot):
+            return None
+
+        def get_file(self, snapshot, requested_path):
+            requests.append((snapshot, requested_path))
+            if len(requests) == 1:
+                raise GitHubError("GitHub returned HTTP 503.")
+            return DocumentEvidence(requested_path, quote)
+
+    tools = EvidenceTools(GitHub(), SNAPSHOT)
+    read = call("read_document", {"path": path})
+    ask(ScriptedModel([read, read, ModelReply('{"status":"unverified"}')]), tools, "Which limitation?")
+    reply = ModelReply(json.dumps({"status": "answer", "parts": [
+        {"text": quote, "citations": [{"evidence_id": f"file:{path}", "quote": quote}]},
+    ]}))
+    for _ in range(2):
+        answer = ask(ScriptedModel([read, reply, approvals(True)]), tools, "Which limitation?")
+        assert answer.citations[0].source_url == SNAPSHOT.file_url(path, line=1)
+    assert requests == [(SNAPSHOT, path), (SNAPSHOT, path)]
+
+
+def test_chat_cross_check_sees_qualifier_outside_a_numeric_excerpt():
+    line = "We cannot guarantee 99% accuracy in production."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        answer_reply("The model guarantees 99% accuracy.",
+                     {"evidence_id": "file:model-card.md", "quote": "guarantee 99% accuracy"}),
+        approvals(False),
+    ])
+    with repo_transport(extra_documents={"model-card.md": line}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "Is there an accuracy guarantee?")
+
+    assert answer.status == "unverified"
+    assert not answer.citations
+    assert "99%" not in answer.text
+    assert line in model.requests[-1][0][-1].content
+
+
+def test_document_path_is_not_interpreted_as_a_repository_switch():
+    model = ScriptedModel([ModelReply('{"status":"unverified"}')])
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "What is in docs/guide.md?")
+
+    assert answer.status == "unverified"
+    assert len(model.requests) == 1

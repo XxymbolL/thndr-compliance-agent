@@ -299,6 +299,7 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
     ask(ScriptedModel([
         call("read_document", {"path": "README.md"}),
         ModelReply('{"status":"unverified"}'),
+        ModelReply('{"status":"unverified"}'),
     ]), tools, "What is in the README?", report=results[-1])
     assert render_markdown(results[-1]) == before_chat
 

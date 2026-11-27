@@ -269,6 +269,8 @@ def _chat_message(turn, index):
             panel = st.expander(f"Tool activity · {len(turn.activity)}")
             for event in turn.activity:
                 _tool_activity_row(panel, event)
+        if turn.answer:
+            st.text(turn.answer)
         if turn.findings:
             with st.expander("Assessment findings", expanded=True):
                 for finding in turn.findings:
@@ -282,8 +284,6 @@ def _chat_message(turn, index):
                         st.text(f"Next step: {finding.remediation}")
                     if finding.retest:
                         st.text(f"Retest: {finding.retest}")
-        else:
-            st.text(turn.answer)
         if turn.citations:
             with st.expander(f"Sources · {len(turn.citations)}", expanded=True):
                 for number, citation in enumerate(turn.citations, 1):

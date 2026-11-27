@@ -267,7 +267,7 @@ class EvidenceTools:
         self._refresh_facts = False
         return self._facts
 
-    def dispatch(self, call: ToolCall) -> ToolResult:
+    def dispatch(self, call: ToolCall, *, origin: str = "model") -> ToolResult:
         scope = "repository"
         tool_names = {tool.name for tool in TOOLS}
         name = call.name if call.name in tool_names else "unrecognized tool"
@@ -276,7 +276,7 @@ class EvidenceTools:
             if not isinstance(args, dict):
                 raise ValueError
             if name == FACTS and not args:
-                facts = self.share_findings(self.get_facts(origin="model"), prefix="fact")
+                facts = self.share_findings(self.get_facts(origin=origin), prefix="fact")
                 return ToolResult(call.id, json.dumps({"facts": facts}))
             if name == "list_candidate_documents" and not args:
                 self._inspected_catalog = True
@@ -310,12 +310,12 @@ class EvidenceTools:
             else:
                 raise ValueError
         except GitHubError as error:
-            self.activity.append(ActivityEvent(name, scope, "unavailable"))
+            self.activity.append(ActivityEvent(name, scope, "unavailable", origin))
             return ToolResult(call.id, json.dumps({"error": str(error)}))
         except (ValueError, RecursionError):
-            self.activity.append(ActivityEvent(name, scope, "rejected"))
+            self.activity.append(ActivityEvent(name, scope, "rejected", origin))
             return ToolResult(call.id, json.dumps({"error": "Invalid tool or arguments."}))
-        self.activity.append(ActivityEvent(name, scope, "ok"))
+        self.activity.append(ActivityEvent(name, scope, "ok", origin))
         return ToolResult(call.id, json.dumps(payload))
 
     def _share(self, evidence_id: str, path: str, text: str, start_line: int) -> dict:

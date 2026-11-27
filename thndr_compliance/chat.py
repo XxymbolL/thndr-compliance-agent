@@ -12,6 +12,7 @@ from thndr_compliance.agent import (
     run_tool_loop,
 )
 from thndr_compliance.assessment import Citation
+from thndr_compliance.chat_audit import audit_answer
 from thndr_compliance.chat_evidence import (
     FALLBACK, NUMERIC_QUESTION, USE_CAUTION, covers_scope, has_quantity, numeric_sources, qualitative_sources,
     transparency_scope,
@@ -313,6 +314,13 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
         citations = (source,)
     elif control == "Documentation" and citations:
         summary += f"\n\n{citations[0].quote}"
+    elif control == "Licensing" and matches(r"\b(?:bahasa indonesia|lisensi)\b"):
+        conclusion = {
+            "PASS": "Lisensi teridentifikasi dan disetujui oleh rubrik.",
+            "FAIL": "Temuan lisensi tidak memenuhi rubrik.",
+            "UNKNOWN": "Lisensi yang berlaku belum dapat diverifikasi.",
+        }[reference.status]
+        summary = f"Lisensi [{reference.status}]. {conclusion} {reference.explanation}"
     elif control == "Security":
         if matches(r"\bcontributing\.md\b") and matches(r"\b(?:enough|sufficient|cukup|qualif\w*|resolve)\b"):
             summary = ("General guidance in CONTRIBUTING.md does not satisfy the Security control. "
@@ -392,6 +400,8 @@ def ask(
     if mismatch := revision_mismatch(question, tools.github, snapshot):
         return ChatAnswer("unverified", mismatch)
     entries = tools.share_findings(report.controls, prefix="finding") if report is not None else []
+    if audit := audit_answer(question, tools, report, entries, on_activity):
+        return ChatAnswer("answer", audit.text, audit.citations, audit.findings)
     if direct := _report_answer(question, report, entries, tools):
         return direct
 
@@ -425,9 +435,13 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
                              "unverified, use status partial and cite the source for the supported part.")
     if answer is not None and (not repair_reason or not budget.replies):
         return answer
+    requested_format = re.search(r"\b(?:table|ledger|ticket|memo|bullets?|numbered lines)\b", question, re.I)
+    deliverable = f"the requested {requested_format[0].casefold()}" if requested_format else "the requested answer"
+    fallback = f"I could not prepare {deliverable} because the model response did not match the required JSON format."
+    if tools.has_chat_references():
+        fallback += " Ask for one part at a time to review the evidence for it."
     if not budget.replies:
-        return ChatAnswer("unverified", "The chat response did not match the expected JSON format, "
-                          "and the model-round limit was reached.")
+        return ChatAnswer("unverified", f"{fallback} The model-round limit was reached.")
     messages.pop()
     messages.append(PromptMessage(
         "user", f"{repair_reason} Return exactly one JSON object with status, answer, and citations for the question. "
@@ -443,5 +457,5 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
     if reply.tool_calls:
         return ChatAnswer("unverified", "The model requested additional tool calls during chat response repair.")
     return _chat_answer(parse_model_json(reply.content), tools, question, numeric_fallback=numeric_fallback) or ChatAnswer(
-        "unverified", "The chat response did not match the expected JSON format after one retry.",
+        "unverified", f"{fallback} One format retry was attempted.",
     )

@@ -27,6 +27,20 @@ REPORTING_CHANNEL = re.compile(
 )
 PROHIBITION = re.compile(r"\b(?:do not|don't|never|avoid)\b", re.I)
 SECTION_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
+LIMITATION_CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:but|while|whereas)\s+", re.I)
+ARTIFACT_SUBJECT = re.compile(
+    r"\b(?:viewer|dashboard|score display|result formatting|leaderboard|benchmark interface)\b", re.I,
+)
+LIMITATION_SIGNAL = re.compile(
+    r"\b(?:unreliab\w*|prone to|(?:do(?:es)? not|cannot|can't|unable to|doesn't) support|"
+    r"recommend against|not (?:recommended|designed|suitable|intended) for|"
+    r"(?:may|might|can|often|sometimes) (?:hallucinat\w*|fail|omit|miss|misrecognize|misclassify|repeat|struggle|"
+    r"misinterpret|produce errors|generate incorrect|include (?:text|words))\w*|"
+    r"(?:uneven|lower|reduced|poor|inconsistent) (?:accuracy|performance|reliability|quality)|"
+    r"(?:accuracy|performance|precision|recall|reliability|quality|errors?|hallucinations?)\b[^.!?;]{0,60}?"
+    r"\b(?:drop\w*|declin\w*|fall\w*|falls?|fell|decreas\w*|increas\w*|degrad\w*|"
+    r"uneven|worse|lower|higher|worsen\w*|vary|varies|suffer\w*))\b", re.I,
+)
 Evidence = TypeVar("Evidence")
 
 
@@ -146,6 +160,11 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
     )
 
 
+def is_model_limitation(quote: str) -> bool:
+    return any(not ARTIFACT_SUBJECT.search(clause) and LIMITATION_SIGNAL.search(clause)
+               for clause in LIMITATION_CLAUSE.split(quote))
+
+
 def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | None) -> Finding:
     if evidence is None:
         return Finding(
@@ -196,7 +215,8 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
     if not evidence.text.strip():
         return Finding(
             "FAIL",
-            "The repository security policy is empty.",
+            f"The priority security policy at {evidence.path} is empty. The check uses the first "
+            f"existing path in this order: {', '.join(SECURITY_PATHS)}.",
             source_url=source,
             remediation="Add instructions for reporting security vulnerabilities.",
         )

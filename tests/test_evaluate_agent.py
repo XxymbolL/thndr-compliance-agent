@@ -131,7 +131,10 @@ def test_eval_rejects_a_transparency_pass_supported_by_an_irrelevant_authentic_q
                 ],
             },
         })),
+        ModelReply("{}"),
     ])
 
     assert not evaluate_agent._evaluate_case(case, case, model)
-    assert "MISMATCH AI Transparency | expected FAIL, got PASS | citations: valid" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "MISMATCH AI Transparency | expected FAIL, got UNKNOWN" in output
+    assert "model limitation" in output

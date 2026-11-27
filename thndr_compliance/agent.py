@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from time import monotonic
 
-from thndr_compliance.assessment import Citation, Finding, check_objective_controls
+from thndr_compliance.assessment import Citation, Finding, check_objective_controls, is_model_limitation
 from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path, named_transparency_kind
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.llm import (
@@ -35,6 +35,8 @@ JSON_START = re.compile(r"^[ \t]*(?=\{)", re.M)
 UNREADABLE_JSON = "The model's assessment response did not contain a single valid JSON object."
 CONTRADICTORY_FAIL = "The proposed FAIL conflicts with verified citations for every required evidence kind."
 UNRESOLVED_NAMED_EVIDENCE = "The proposed FAIL leaves potential evidence unresolved in"
+UNSUPPORTED_LIMITATION = "The cited passage did not establish a concrete model limitation."
+REVIEW_BLOCKERS = (CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE, UNSUPPORTED_LIMITATION)
 
 TOOLS = (
     Tool(FACTS, "Check README, license, and repository security policy at the assessed commit.",
@@ -106,6 +108,7 @@ class FindingReference:
     explanation: str
     missing_paths: tuple[str, ...] = ()
     source_url: str | None = None
+    remediation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,7 +211,7 @@ class EvidenceTools:
             reference_id = f"{prefix}:{index}"
             source_url = finding.source_url if (finding.source_url or "").startswith(file_prefix) else None
             self._finding_references[reference_id] = FindingReference(
-                title, finding.status, finding.explanation, finding.missing_paths, source_url,
+                title, finding.status, finding.explanation, finding.missing_paths, source_url, finding.remediation,
             )
             citations = finding.citations
             if not citations and source_url and finding.excerpt:
@@ -511,6 +514,8 @@ def _document_finding(
     verified = tuple(citation for citation in citations if citation is not None)
     if len(verified) != len(citations):
         return _unresolved_document("The model's citations did not verify the required evidence.", coverage)
+    if any(citation.kind == "limitation" and not is_model_limitation(citation.quote) for citation in verified):
+        return _unresolved_document(UNSUPPORTED_LIMITATION, coverage)
     kinds = {citation.kind for citation in verified}
     if status == "PASS" and required <= kinds:
         return Finding("PASS", explanation.strip()[:500], verified[0].source_url, verified[0].quote, citations=verified)
@@ -630,7 +635,7 @@ def _review_document_decisions(
             continue
         proposal = response[key]
         status = proposal.get("status") if isinstance(proposal, dict) else None
-        if (finding.explanation.startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE))
+        if (finding.explanation.startswith(REVIEW_BLOCKERS)
                 or status == "PASS" or can_extend
                 or (coverage.complete and status != "UNKNOWN")):
             targets[key] = finding.explanation
@@ -659,7 +664,7 @@ def _review_document_decisions(
             initial_failure = ""
             if response is None:
                 initial_failure = f"{UNREADABLE_JSON} "
-            elif key not in response or targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE)):
+            elif key not in response or targets[key].startswith(REVIEW_BLOCKERS):
                 initial_failure = f"{targets[key]} "
             decisions[key] = replace(decisions[key],
                                      explanation=f"{initial_failure}Final review stopped: {error}{blocker}")
@@ -675,7 +680,7 @@ def _review_document_decisions(
             finding = _unresolved_document(f"The final review omitted the {name} judgment.", coverage)
         else:
             finding = corrected[key]
-        if (finding.status == "UNKNOWN" and targets[key].startswith((CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE))
+        if (finding.status == "UNKNOWN" and targets[key].startswith(REVIEW_BLOCKERS)
                 and not finding.explanation.startswith(targets[key])):
             finding = replace(finding, explanation=f"{targets[key]} {finding.explanation}")
         decisions[key] = finding

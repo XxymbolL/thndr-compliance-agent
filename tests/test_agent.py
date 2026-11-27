@@ -1081,3 +1081,33 @@ def test_missing_document_judgment_is_retried_without_replacing_a_valid_sibling(
     assert transparency.status == ("PASS" if recovered else "UNKNOWN")
     if not recovered:
         assert "AI Transparency" in transparency.explanation
+
+
+@pytest.mark.parametrize(("quote", "expected"), [
+    ("The benchmark viewer rounds scores to two decimal places.", "UNKNOWN"),
+    ("Accuracy drops when speakers overlap.", "PASS"),
+    ("We recommend against use in high-risk domains, where flaws in accuracy can lead to harmful outcomes.", "PASS"),
+])
+def test_transparency_cannot_pass_from_authentic_but_irrelevant_limitation_quote(quote, expected):
+    card = "models/model_card.md"
+    description = "An encoder-decoder model transcribes speech."
+    use = "For offline transcription of interview recordings."
+    model = ScriptedModel([
+        call("read_document", {"path": card}),
+        ModelReply(json.dumps({
+            "model_documentation": {"status": "PASS", "explanation": description, "citations": [
+                {"kind": "model_card", "evidence_id": f"file:{card}", "quote": description}]},
+            "ai_transparency": {"status": "PASS", "explanation": "Both topics are documented.", "citations": [
+                {"kind": "intended_use", "evidence_id": f"file:{card}", "quote": use},
+                {"kind": "limitation", "evidence_id": f"file:{card}", "quote": quote}]},
+        })),
+        ModelReply("{}"),
+    ])
+    with repo_transport(objective=True, extra_documents={card: "\n".join((description, use, quote))}) as transport:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+    findings = {name: finding for name, _, finding in result.controls}
+    assert findings["Model Documentation"].status == "PASS"
+    assert findings["AI Transparency"].status == expected
+    if expected == "UNKNOWN":
+        assert "limitation" in model.requests[-1][0][-1].content
+        assert not findings["AI Transparency"].citations

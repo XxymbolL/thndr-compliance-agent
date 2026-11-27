@@ -109,6 +109,7 @@ class FindingReference:
     missing_paths: tuple[str, ...] = ()
     source_url: str | None = None
     remediation: str | None = None
+    retest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,7 @@ class EvidenceTools:
             reference_id = f"{prefix}:{index}"
             source_url = finding.source_url if (finding.source_url or "").startswith(file_prefix) else None
             self._finding_references[reference_id] = FindingReference(
-                title, finding.status, finding.explanation, finding.missing_paths, source_url, finding.remediation,
+                title, finding.status, finding.explanation, finding.missing_paths, source_url, finding.remediation, finding.retest,
             )
             citations = finding.citations
             if not citations and source_url and finding.excerpt:
@@ -230,31 +231,8 @@ class EvidenceTools:
                            "retest": finding.retest, "evidence": entries})
         return output
 
-    def finding_reference(self, value: object) -> FindingReference | None:
-        if not isinstance(value, dict) or not isinstance(key := value.get("evidence_id"), str):
-            return None
-        reference = self._finding_references.get(key)
-        if reference is None:
-            return None
-        expected = {"evidence_id": key, "control": reference.control, "status": reference.status,
-                    "quote": reference.explanation}
-        if value.keys() <= expected.keys() and all(
-            field == "quote" and actual is None or actual == expected[field] for field, actual in value.items()
-        ):
-            return reference
-        return None
-
-    def chat_citation(self, value: dict) -> Citation | None:
-        key = value["evidence_id"]
-        saved = self._finding_sources.get(key)
-        if saved is not None and value.get("kind") not in (None, saved.kind):
-            return None
-        if value.keys() - {"evidence_id", "quote", "kind"}:
-            return None
-        return self.citation({"evidence_id": key, "quote": value.get("quote")})
-
-    def has_chat_references(self) -> bool:
-        return bool(self._finding_sources or self._finding_references or any(source.text for source in self._seen.values()))
+    def finding_reference(self, evidence_id: str) -> FindingReference | None:
+        return self._finding_references.get(evidence_id)
 
     def get_facts(self, *, origin: str) -> tuple[tuple[str, str, Finding], ...]:
         outcome = "cached"

@@ -155,6 +155,17 @@ During the earlier Jerouter outage, the Whisper rerun returned six repository or
 
 The selected model produced four `PASS`, one `FAIL`, and zero `UNKNOWN` at Whisper commit `86098128c0b4f24f0e2aa2994de830614b474227`. The first reviewer run passed 9 of 10 questions. The question about intended users hit a model response-format error when the saved assessment quote described only the model’s use. Chat now reuses an explicit audience statement from the cached source when available. The final assessment took 47.1 seconds and all 10 reviewer questions passed on the same commit. The live excerpts were independently verified at their pinned line ranges through GitHub REST.
 
+### Reviewer follow-up
+
+The follow-up passed 235 automated tests and all 12 controlled review scenarios. Chat renders cited findings from the saved assessment and checks whether explicitly requested revisions resolve to its pinned commit. The AI Transparency validator rejects benchmark-display behavior as evidence of a model limitation.
+
+Two fresh Streamlit test sessions used `sensenova-flash-lite-unrestricted` through Jerouter.
+
+| Repository | Assessed commit | Assessment | Chat checks |
+| --- | --- | --- | --- |
+| `openai/whisper` | `86098128c0b4f24f0e2aa2994de830614b474227` | 4 PASS, 1 FAIL | All 10 reviewer questions and 5 follow-up checks met expectations, including the control count, revision verification, and a request for Spanish-specific evidence. |
+| `openai/tiktoken` | `79dc2c0533685b893616c78160b5d9e40876e724` | 2 PASS, 3 FAIL | All three questions received answers grounded in the saved report, covering licensing, model documentation coverage, and the combined Licensing and Security findings. |
+
 ### Historical OmniRoute runs
 
 | Run | Model | Passed | Mismatched | Gateway-blocked | Skipped |

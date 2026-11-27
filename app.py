@@ -113,9 +113,6 @@ def _render_finding(name, criterion, finding):
     st.caption(criterion)
     alert = {"PASS": st.success, "FAIL": st.error, "UNKNOWN": st.warning}[finding.status]
     alert(f"{finding.status} — {finding.explanation}")
-    if finding.review_note:
-        st.markdown("**Agent review**")
-        st.text(finding.review_note)
     if finding.missing_paths:
         st.markdown("**Paths checked at the assessed commit**")
         st.text("\n".join(f"{path} — Not found" for path in finding.missing_paths))

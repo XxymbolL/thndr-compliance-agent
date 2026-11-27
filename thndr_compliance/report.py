@@ -13,9 +13,9 @@ COVERAGE_DESCRIPTION = "Applies to Model Documentation and AI Transparency on th
 SCOPE_AND_METHOD = (
     "The Thndr repository rubric evaluates five controls against public evidence at the assessed commit. "
     "Security scope covers reporting policies inside the assessed repository.",
-    "Evidence is retrieved through GitHub REST. The agent proposes all five statuses. Python enforces the "
-    "objective results for Documentation, Licensing, and Security. For Model Documentation and AI "
-    "Transparency, Python verifies citations at the assessed commit and requires full review to confirm absence.",
+    "Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews "
+    "Model Documentation and AI Transparency. Python verifies citations at the assessed commit and requires "
+    "full review to confirm absence.",
 )
 STATUS_DEFINITIONS = {
     "PASS": "the evidence supports the criterion.",
@@ -79,8 +79,6 @@ def render_markdown(result: AssessmentResult) -> str:
             f"**Status** `{finding.status}`", "",
             _plain(" ".join(finding.explanation.split())),
         ])
-        if finding.review_note:
-            lines.extend(["", f"**Agent review** {_plain(finding.review_note)}"])
         if finding.missing_paths:
             lines.extend(["", "**Paths checked at the assessed commit**", ""])
             lines.extend(f"- `{path}` — Not found" for path in finding.missing_paths)

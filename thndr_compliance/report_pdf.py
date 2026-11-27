@@ -205,8 +205,6 @@ def _findings(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
             Paragraph(f"<b>Criterion</b> {_text(criterion)}", styles["criterion"]),
             Paragraph(f"<b>Decision</b> {_text(' '.join(finding.explanation.split()))}", styles["detail"]),
         ])
-        if finding.review_note:
-            story.append(Paragraph(f"<b>Agent review</b> {_text(finding.review_note)}", styles["small"]))
         if finding.missing_paths:
             story.append(Paragraph("Paths checked at the assessed commit", styles["label"]))
             story.extend(Paragraph(f"{_text(path)} - Not found", styles["small"]) for path in finding.missing_paths)

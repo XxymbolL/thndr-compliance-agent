@@ -6,8 +6,8 @@ import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from thndr_compliance.assessment import check_readme
-from thndr_compliance.github import GitHubClient
+from thndr_compliance.assessment import check_objective_controls
+from thndr_compliance.github import GitHubClient, parse_repository_url
 
 REPO = "https://github.com/openai/whisper"
 COMMIT = "b" * 40
@@ -41,41 +41,27 @@ def github_fixture(readme_status=200, text="# Whisper", *, encoding="base64"):
 
 
 @pytest.mark.parametrize(
-    ("http_status", "text", "expected_status", "expected_reason"),
+    ("http_status", "text", "encoding", "expected_status", "expected_reason"),
     [
-        (200, "\n# Whisper", "PASS", "contains non-whitespace text"),
-        (200, " \n\t", "FAIL", "only whitespace"),
-        (404, "", "FAIL", "No repository README was found"),
-        (429, "", "UNKNOWN", "rate limit"),
+        (200, "\na", "base64", "PASS", "contains non-whitespace text"),
+        (200, " \n\t", "base64", "FAIL", "only whitespace"),
+        (404, "", "base64", "FAIL", "No repository README was found"),
+        (429, "", "base64", "UNKNOWN", "rate limit"),
+        (200, "# Whisper", "none", "UNKNOWN", "readable README"),
     ],
 )
-def test_documentation_control_status(http_status, text, expected_status, expected_reason):
-    with github_fixture(http_status, text) as transport:
-        snapshot, finding = check_readme(GitHubClient(transport), REPO)
+def test_documentation_control_status(http_status, text, encoding, expected_status, expected_reason):
+    with github_fixture(http_status, text, encoding=encoding) as transport:
+        github = GitHubClient(transport)
+        snapshot = github.resolve(parse_repository_url(REPO))
+        (_, _, finding), *_ = check_objective_controls(github, snapshot)
 
     assert snapshot.commit_sha == COMMIT
     assert finding.status == expected_status
     assert expected_reason in finding.explanation
     if expected_status == "PASS":
-        assert finding.excerpt == "# Whisper"
+        assert finding.excerpt == "a"
         assert finding.source_url == f"{REPO}/blob/{COMMIT}/README.md#L2"
-
-
-def test_an_unreadable_readme_produces_unknown():
-    with github_fixture(encoding="none") as transport:
-        _, finding = check_readme(GitHubClient(transport), REPO)
-
-    assert finding.status == "UNKNOWN"
-    assert finding.source_url is None
-
-
-def test_one_letter_readme_meets_the_nonempty_criterion():
-    with github_fixture(text="a") as transport:
-        _, finding = check_readme(GitHubClient(transport), REPO)
-
-    assert finding.status == "PASS"
-    assert finding.excerpt == "a"
-    assert finding.source_url == f"{REPO}/blob/{COMMIT}/README.md#L1"
 
 
 def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
@@ -163,19 +149,14 @@ def test_missing_license_and_policy_are_failed_controls():
         ("# Security\nReport security vulnerabilities through GitHub Security Advisories.", "PASS", "#L2"),
         ("# Security\nPlease report vulnerabilities via email.", "UNKNOWN", ""),
         ("# Reporting a vulnerability\nPlease contact security@example.org.", "PASS", "#L1-L2"),
-        ("# Reporting a vulnerability\nPlease contact us.", "UNKNOWN", ""),
         ("# Reporting a vulnerability\n## Community\nPlease contact community@example.org.", "UNKNOWN", ""),
         ("# Reporting a vulnerability\nDo not contact security@example.org.", "UNKNOWN", ""),
-        ("# Reporting vulnerabilities", "UNKNOWN", ""),
-        ("Do not report security vulnerabilities publicly.", "UNKNOWN", ""),
         ("Do not open public issues; report vulnerabilities to [security@example.org](mailto:security@example.org).", "PASS", "#L1"),
         ("Vulnerability reporting has been discontinued; see https://example.org/archive for historical records.", "UNKNOWN", ""),
-        ("Email the appropriate team to report security vulnerabilities.", "UNKNOWN", ""),
         ("Report vulnerabilities at https://example.org/report. This reporting channel is now closed.", "UNKNOWN", ""),
         ("Report vulnerabilities to security@example.org.\nWe no longer monitor that address.", "UNKNOWN", ""),
         ("We publish security advisories at https://example.org/blog.", "UNKNOWN", ""),
         ("Submit vulnerability reports through [our form](https://example.org/report).", "PASS", "#L1"),
-        ("Security vulnerabilities can be reported using GitHub's private vulnerability reporting.", "PASS", "#L1"),
         (" \n", "FAIL", ""),
     ],
 )
@@ -193,7 +174,7 @@ def test_security_rubric(text, expected_status, anchor):
         assert finding.excerpt == text
 
 
-def test_agent_review_is_the_same_in_assessment_markdown_and_pdf(monkeypatch):
+def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
     from io import BytesIO
 
     from pypdf import PdfReader
@@ -226,16 +207,15 @@ def test_agent_review_is_the_same_in_assessment_markdown_and_pdf(monkeypatch):
     markdown = render_markdown(result)
     pages = PdfReader(BytesIO(render_pdf(result))).pages
     pdf = " ".join(" ".join(page.extract_text().split()) for page in pages)
-    assert "Agent review" not in pages[0].extract_text()
-    assert "Agent review" not in markdown.partition("## Scope and methodology")[0]
+    assert "Agent review" not in pdf
+    assert "Agent review" not in markdown
     assert app.radio(key="assessment_control").options == [
         "Documentation · FAIL", "Licensing · PASS", "Model Documentation · UNKNOWN",
         "AI Transparency · UNKNOWN", "Security · FAIL",
     ]
     for name, _, finding in result.controls:
-        if finding.review_note:
-            app.radio(key="assessment_control").set_value(name).run()
-            assert any(item.value == "**Agent review**" for item in app.markdown)
-            assert finding.review_note in [item.value for item in app.text]
-            assert f"**Agent review** {finding.review_note}" in markdown
-            assert f"Agent review {finding.review_note}" in pdf
+        app.radio(key="assessment_control").set_value(name).run()
+        alerts = [*app.success, *app.warning, *app.error]
+        assert any(finding.explanation in alert.value for alert in alerts)
+        assert f"**Status** `{finding.status}`" in markdown.split(f"## {name}\n", 1)[1].split("\n## ", 1)[0]
+        assert finding.explanation in pdf

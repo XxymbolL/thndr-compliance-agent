@@ -12,7 +12,6 @@ from thndr_compliance.github import (
     LicenseEvidence,
     RepositorySnapshot,
     SECURITY_PATHS,
-    parse_repository_url,
 )
 
 DOCUMENTATION_CRITERION = "The repository contains a README with non-whitespace text."
@@ -74,14 +73,6 @@ class Finding:
     retrieval_failed: bool = False
     missing_paths: tuple[str, ...] = ()
     retest: str | None = None
-    review_note: str | None = None
-
-
-def check_readme(
-    github: GitHubClient, url: str
-) -> tuple[RepositorySnapshot, Finding]:
-    snapshot = github.resolve(parse_repository_url(url))
-    return snapshot, _check(snapshot, github.get_readme, assess_readme)
 
 
 def check_objective_controls(

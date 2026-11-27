@@ -364,3 +364,44 @@ def test_model_card_question_without_stored_source_uses_retrieval():
 
     assert len(model.requests) == 1
     assert answer.status == "unverified"
+
+
+@pytest.mark.parametrize("audience_statement", [
+    "The primary intended users of these models are AI researchers studying generalization.",
+    "Intended audience: researchers who study generalization.",
+    "The intended users are not specified.",
+])
+def test_intended_users_can_use_an_explicit_cached_model_card_statement(audience_statement):
+    from dataclasses import replace
+
+    from thndr_compliance.llm import ModelReply
+
+    path = "model-card.md"
+    use = "The models are intended to transcribe and translate speech."
+    limit = "Accuracy drops in noisy environments."
+    report = reviewer_report()
+    controls = list(report.controls)
+    name, criterion, finding = controls[3]
+    controls[3] = (name, criterion, replace(finding, citations=(
+        Citation(SNAPSHOT.file_url(path, line=4), use, "intended_use"),
+        Citation(SNAPSHOT.file_url(path, line=5), limit, "limitation"),
+    )))
+    report = replace(report, controls=tuple(controls))
+    document = f"# Model Card\n\n{audience_statement}\n{use}\n{limit}"
+    model = ScriptedModel([ModelReply('{"status":"unverified"}')])
+    with repo_transport(extra_documents={path: document}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        tools.catalog.read(path)
+        answer = ask(model, tools,
+                     "Who are the intended users and what concrete limitation should I document? Give a source for each.",
+                     report=report)
+
+    if "not specified" in audience_statement:
+        assert answer.status == "unverified" and len(model.requests) == 1
+    else:
+        assert answer.status == "answer" and not model.requests
+        assert audience_statement in answer.text and limit in answer.text
+        assert answer.citations == (
+            Citation(SNAPSHOT.file_url(path, line=3), audience_statement, "intended_use"),
+            controls[3][2].citations[1],
+        )

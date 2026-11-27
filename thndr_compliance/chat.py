@@ -21,6 +21,13 @@ from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessa
 UNVERIFIED_REFERENCES = "The model's source references could not be verified at this commit."
 NO_VERIFIED_ANSWER = "I could not verify an answer from evidence at this commit."
 UNSUPPORTED_QUANTITATIVE_ANSWER = "The cited evidence did not verify the requested measurement."
+AUDIENCE_STATEMENT = re.compile(
+    r"\b(?:intended users?|target users?|intended audience|target audience)\b"
+    r"(?:[^.!?:\n]{0,140}?\b(?:are|is|includes?|consists? of)\s+|[ \t]*:[ \t]*)"
+    r"(?P<audience>[^\n]+)", re.IGNORECASE,
+)
+UNSPECIFIED_AUDIENCE = re.compile(r"^(?:not|unknown|unspecified|undefined|undocumented|none|n/a|tbd)\b", re.I)
+
 SCOPE_LIMIT = (
     "This assessment only covers the five repository controls: Documentation, Licensing, "
     "Model Documentation, AI Transparency, and Security. "
@@ -211,16 +218,23 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
         use, limitation = by_kind.get("intended_use"), by_kind.get("limitation")
         if use is None or limitation is None:
             return None
-        if (matches(r"\b(?:who|siapa)\b") and not
-                re.search(r"\b(?:intended|target|primary) users?\b", use.quote, re.IGNORECASE)):
-            return None
-        summary = f"Intended use\n{use.quote}\n\nLimitation\n{limitation.quote}"
-        citations = (use, limitation)
+        if matches(r"\b(?:who|siapa)\b"):
+            audience = use if _states_audience(use.quote) else _cached_audience(use, tools)
+            if audience is None:
+                return None
+            sections = [("Intended users", audience)]
+            if audience != use and matches(r"\b(?:intended use|tujuan penggunaan)\b"):
+                sections.append(("Intended use", use))
+        else:
+            sections = [("Intended use", use)]
+        sections.append(("Limitation", limitation))
+        summary = "\n\n".join(f"{label}\n{source.quote}" for label, source in sections)
+        citations = tuple(source for _, source in sections)
     elif control == "Model Documentation":
         if not citations:
             return None
         source = citations[0]
-        path = unquote(urlsplit(source.source_url).path.split("/", 5)[-1])
+        path = _citation_path(source)
         summary = f"The assessment cites {path} for Model Documentation.\n\n{source.quote}"
         citations = (source,)
     elif control == "Documentation" and citations:
@@ -239,6 +253,30 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
             if finding.remediation:
                 summary += f"\n\nNext action: {finding.remediation}"
     return ChatAnswer("answer", summary, citations, (reference,))
+
+
+def _citation_path(citation: Citation) -> str:
+    return unquote(urlsplit(citation.source_url).path.split("/", 5)[-1])
+
+
+def _states_audience(text: str) -> bool:
+    match = AUDIENCE_STATEMENT.search(text)
+    return bool(match and not UNSPECIFIED_AUDIENCE.match(match["audience"].lstrip()))
+
+
+def _cached_audience(use: Citation, tools: EvidenceTools) -> Citation | None:
+    path = _citation_path(use)
+    document = tools.catalog.cached_document(path)
+    if document is None:
+        return None
+    statements = [
+        (line, quote) for line, quote in enumerate(document.text.split("\n"), 1)
+        if len(quote) <= 800 and _states_audience(quote)
+    ]
+    if len(statements) != 1:
+        return None
+    (line, quote), = statements
+    return Citation(tools.snapshot.file_url(path, line=line), quote, "intended_use")
 
 
 def _saved_citations(control: str, entries: list[dict], tools: EvidenceTools) -> tuple[Citation, ...]:

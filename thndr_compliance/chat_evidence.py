@@ -28,6 +28,19 @@ UNCERTAIN = re.compile(
     r"\b(?:not|no|may|might|could|hypothetical|estimated|assumed|up to|at least|approximately)\b", re.I
 )
 RATE = re.compile(r"\b(?:rates?|tingkat|laju)\b", re.I)
+RELATIVE_MEASUREMENT = re.compile(
+    r"\b(?:relative|percentage points?|percent change|compared (?:with|to)|"
+    r"(?:fell|rose|increased|decreased|improved|dropped|declined|reduced|change[ds]?) by)\b", re.I,
+)
+RELATIVE_QUESTION = re.compile(
+    r"\b(?:relative|percentage points?|percent change|by what (?:percent|percentage)|"
+    r"how much (?:did|has) .{0,120}(?:change|drop|fall|rise|improve|increase|decrease))\b", re.I,
+)
+COHORT = re.compile(
+    r"\bfor[ \t]+(?P<cohort>[\w-]+(?:[ \t]+[\w-]+){0,2})[ \t]+(?:audio|speech|speakers|recordings)\b"
+    r"|\b(?P<specific>[a-z][\w-]*)-specific\b", re.I,
+)
+
 QUALITATIVE_OUTCOME = re.compile(
     r"\b(?:worse|better|more frequent|less frequent|more often|less often|more likely|less likely|"
     r"higher probability|lower probability|higher frequency|lower frequency|"
@@ -45,7 +58,7 @@ STOP = frozenset("""
 """.split())
 ALIASES = {"hallucinations": "hallucination", "halusinasi": "hallucination", "errors": "error",
            "lower": "low", "rendah": "low", "resources": "resource", "bahasa": "language",
-           "languages": "language", "akurasinya": "accuracy", "akurasi": "accuracy"}
+           "languages": "language", "fell": "fall", "rose": "rise", "akurasinya": "accuracy", "akurasi": "accuracy"}
 
 
 def _terms(text: str) -> set[str]:
@@ -71,6 +84,7 @@ def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...])
     """Use cited clauses covering the claimed value and the requested and asserted metrics."""
     scope = _question_scope(question) if NUMERIC_QUESTION.search(question) else set()
     needs_percent = PERCENT_QUESTION.search(question) is not None
+    relative_question = RELATIVE_QUESTION.search(question) is not None
     selected = []
     if SPELLED_PERCENT.search(answer):
         return ()
@@ -83,7 +97,9 @@ def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...])
             return ()
         needs_rate = RATE.search(question) or RATE.search(clause)
         for citation in _citation_clauses(citations):
+            relative_quote = RELATIVE_MEASUREMENT.search(citation.quote) is not None
             if (claims == _quantities(citation.quote) and terms <= _terms(citation.quote)
+                    and (not NUMERIC_QUESTION.search(question) or relative_question == relative_quote)
                     and (not needs_rate or RATE.search(citation.quote))
                     and not UNCERTAIN.search(citation.quote)):
                 selected.append(citation)
@@ -91,6 +107,16 @@ def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...])
         else:
             return ()
     return tuple(dict.fromkeys(selected))
+
+
+def transparency_scope(question: str) -> set[str]:
+    if not re.search(r"\b(?:intended (?:use|users?|audience)|limitations?|keterbatasan|penggunaan)\b", question, re.I):
+        return set()
+    return set().union(*(_terms(match["cohort"] or match["specific"]) for match in COHORT.finditer(question)))
+
+
+def covers_scope(citation: Citation, scope: set[str]) -> bool:
+    return scope <= _terms(citation.quote)
 
 
 def qualitative_sources(question: str, citations: tuple[Citation, ...]) -> tuple[Citation, ...]:

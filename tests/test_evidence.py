@@ -39,6 +39,8 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
         path = request.url.path.removeprefix(ENDPOINT)
         if path == f"/commits/{SHA}":
             return httpx.Response(200, json={"sha": SHA, "commit": {"tree": {"sha": TREE}}})
+        if path.startswith("/commits/"):
+            return httpx.Response(404)
         if path == f"/git/trees/{TREE}":
             assert request.url.params["recursive"] == "1"
             return httpx.Response(200, json={

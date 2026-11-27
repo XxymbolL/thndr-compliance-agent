@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from test_agent import ScriptedModel
@@ -8,6 +10,7 @@ from thndr_compliance.assessment import (
     Citation, Finding, assess_license, assess_readme, assess_security,
 )
 from thndr_compliance.chat import ask
+from thndr_compliance.evidence import ReviewCoverage
 from thndr_compliance.github import DocumentEvidence, GitHubClient, LicenseEvidence, SECURITY_PATHS
 from thndr_compliance.llm import GatewayError
 
@@ -405,3 +408,139 @@ def test_intended_users_can_use_an_explicit_cached_model_card_statement(audience
             Citation(SNAPSHOT.file_url(path, line=3), audience_statement, "intended_use"),
             controls[3][2].citations[1],
         )
+
+
+def test_finding_citation_cannot_lend_authority_to_a_contradictory_answer():
+    from thndr_compliance.llm import ModelReply
+
+    model = ScriptedModel([ModelReply(
+        '{"status":"answer","answer":"The audit established that the repository contains a vulnerability reporting policy.",'
+        '"citations":[{"evidence_id":"finding:4"}]}'
+    )])
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "What did the audit establish about vulnerability reporting?",
+                     report=reviewer_report())
+    assert answer.status == "answer" and answer.findings[0].status == "FAIL"
+    assert "policy was absent" in answer.text
+    assert "contains a vulnerability reporting policy" not in answer.text
+
+
+@pytest.mark.parametrize(("question", "commits", "expected", "calls"), [
+    ("Why did Security fail at release v1.0?", {}, "unverified", ["refs/tags/v1.0"]),
+    ("Why did Security fail on branch main?", {"refs/heads/main": "b" * 40}, "unverified", ["refs/heads/main"]),
+    ("Why did Security fail at tag v2.0?", {"refs/tags/v2.0": SNAPSHOT.commit_sha}, "answer", ["refs/tags/v2.0"]),
+    (f"Why did Security fail at commit {SNAPSHOT.commit_sha}?", {}, "answer", []),
+    (f"Why did Security fail at commit {'b' * 40}?", {}, "unverified", []),
+    ("Why did Security fail on main?", {"refs/heads/main": "b" * 40}, "unverified", ["refs/heads/main"]),
+])
+def test_verdict_only_uses_findings_for_resolved_active_revision(question, commits, expected, calls):
+    import httpx
+
+    calls_seen = []
+    def respond(request):
+        revision = request.url.path.split("/commits/", 1)[1]
+        calls_seen.append(revision)
+        if revision in commits:
+            return httpx.Response(200, json={"sha": commits[revision]})
+        return httpx.Response(404)
+
+    model = ScriptedModel([])
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
+    assert calls_seen == calls
+    assert not model.requests and answer.status == expected
+    if expected == "unverified":
+        assert SNAPSHOT.commit_sha in answer.text
+        assert not answer.findings and not answer.citations
+    else:
+        assert answer.findings[0].status == "FAIL"
+
+
+def test_failed_control_count_uses_the_published_assessment():
+    with repo_transport() as transport:
+        answer = ask(ScriptedModel([]), EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "How many controls failed this audit, and which were they?", report=reviewer_report())
+    assert answer.status == "answer"
+    assert "1 control failed" in answer.text and "Security" in answer.text
+    assert [f.control for f in answer.findings] == ["Security"]
+
+
+def test_named_documentation_finding_explains_saved_review_coverage():
+    coverage = ReviewCoverage(("README.md",), (), (), (("model-card.md", "GitHub rate limit."),), ())
+    report = replace(reviewer_report(), coverage=coverage)
+    with repo_transport() as transport:
+        answer = ask(ScriptedModel([]), EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "What can you conclude about Model Documentation at this commit, and which evidence or review "
+                     "limits justify that conclusion? Cite the assessment finding.", report=report)
+    assert answer.status == "answer"
+    assert "Reviewed in full: 1" in answer.text and "model-card.md" in answer.text
+    assert [finding.control for finding in answer.findings] == ["Model Documentation"]
+
+
+def test_compound_spdx_and_security_verdict_uses_both_published_findings():
+    with repo_transport() as transport:
+        answer = ask(ScriptedModel([]), EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "Which SPDX license does this repository use and why did the Security control fail? "
+                     "Cite both findings.", report=reviewer_report())
+    assert answer.status == "answer" and "MIT" in answer.text
+    assert all(path in answer.text for path in SECURITY_PATHS)
+    assert [(finding.control, finding.status) for finding in answer.findings] == [
+        ("Licensing", "PASS"), ("Security", "FAIL"),
+    ]
+
+
+def test_negated_certification_keeps_the_document_question():
+    from test_agent import call
+    from thndr_compliance.llm import ModelReply
+
+    quote = "The service deletes uploaded audio after processing."
+    model = ScriptedModel([
+        call("read_document", {"path": "README.md"}),
+        ModelReply('{"status":"answer","answer":"The service deletes uploaded audio after processing.",'
+                   '"citations":[{"evidence_id":"file:README.md",'
+                   '"quote":"The service deletes uploaded audio after processing."}]}'),
+    ])
+    with repo_transport(extra_documents={"README.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "I do not need you to certify SOC 2. Does the README say how long audio is retained?")
+    assert answer.status == "answer" and answer.citations[0].quote == quote
+
+
+def test_language_specific_question_cannot_use_generic_transparency_findings_or_quotes():
+    from thndr_compliance.llm import ModelReply
+
+    reply = ModelReply('{"status":"answer","answer":"The intended users are speech researchers.",'
+                       '"citations":[{"evidence_id":"finding:3:0"},{"evidence_id":"finding:3:1"}]}')
+    model = ScriptedModel([reply])
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "For Spanish audio, what is the intended use and what limitations are documented "
+                     "specifically for that language? Cite the Spanish-specific lines.", report=reviewer_report())
+    assert model.requests
+    assert answer.status == "unverified" and not answer.citations
+
+
+@pytest.mark.parametrize(("question", "source", "expected"), [
+    ("What is the hallucination rate for Spanish audio in percent?",
+     "For Spanish audio, the hallucination rate fell by 5% relative to the previous model.", "unverified"),
+    ("By what percentage did the hallucination rate fall for Spanish audio?",
+     "For Spanish audio, the hallucination rate fell by 5% relative to the previous model.", "answer"),
+    ("What is the hallucination rate for Spanish audio in percent?",
+     "For Spanish audio, the hallucination rate was 5%.", "answer"),
+])
+def test_absolute_measurement_and_relative_change_are_distinct(question, source, expected):
+    import json
+    from test_agent import call
+    from thndr_compliance.llm import ModelReply
+
+    path = "reports/eval.md"
+    wording = ("The hallucination rate fell by 5% for Spanish audio."
+               if question.startswith("By what") else "The hallucination rate for Spanish audio was 5%.")
+    model = ScriptedModel([call("read_document", {"path": path}), ModelReply(json.dumps({
+        "status": "answer", "answer": wording,
+        "citations": [{"evidence_id": f"file:{path}", "quote": source}],
+    }))])
+    with repo_transport(extra_documents={path: source}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+    assert answer.status == expected

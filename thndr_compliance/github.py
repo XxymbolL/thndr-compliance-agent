@@ -132,6 +132,16 @@ class GitHubClient:
             raise GitHubError("GitHub did not return a valid commit for the default branch.")
         return RepositorySnapshot(canonical, branch, revision, _tree_sha(commit))
 
+    def resolve_ref(self, snapshot: RepositorySnapshot, ref: str) -> str | None:
+        endpoint = f"/repos/{snapshot.repository.full_name}/commits/{quote(ref, safe='')}"
+        response = self._get(endpoint)
+        if response.status_code in (404, 422):
+            return None
+        revision = _payload(response).get("sha")
+        if not isinstance(revision, str) or not COMMIT_SHA.fullmatch(revision):
+            raise GitHubError("GitHub did not return a valid commit for the requested revision.")
+        return revision
+
     def list_files(self, snapshot: RepositorySnapshot) -> FileInventory:
         endpoint = f"/repos/{snapshot.repository.full_name}"
         tree_sha = snapshot.tree_sha

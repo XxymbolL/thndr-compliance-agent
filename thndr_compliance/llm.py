@@ -70,7 +70,6 @@ class ModelClient(Protocol):
         messages: Sequence[Message],
         *,
         tools: Sequence[Tool] = (),
-        required_tool: str | None = None,
     ) -> ModelReply: ...
 
 
@@ -172,7 +171,6 @@ class OpenAICompatible:
         messages: Sequence[Message],
         *,
         tools: Sequence[Tool] = (),
-        required_tool: str | None = None,
     ) -> ModelReply:
         history = []
         for message in messages:
@@ -200,8 +198,6 @@ class OpenAICompatible:
                 }
                 for tool in tools
             ]
-        if required_tool:
-            options["tool_choice"] = {"type": "function", "function": {"name": required_tool}}
 
         response = _gateway_request(lambda: self._client.chat.completions.create(
             model=self.model, messages=history, **options
@@ -246,7 +242,6 @@ class AnthropicMessages:
         messages: Sequence[Message],
         *,
         tools: Sequence[Tool] = (),
-        required_tool: str | None = None,
     ) -> ModelReply:
         system = []
         history: list[dict[str, Any]] = []
@@ -275,8 +270,6 @@ class AnthropicMessages:
                 {"name": tool.name, "description": tool.description, "input_schema": tool.input_schema}
                 for tool in tools
             ]
-        if required_tool:
-            options["tool_choice"] = {"type": "tool", "name": required_tool}
 
         response = _gateway_request(lambda: self._client.messages.create(
             model=self.model, max_tokens=4096, messages=history, **options

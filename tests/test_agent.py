@@ -16,8 +16,8 @@ class ScriptedModel:
         self._replies = iter(replies)
         self.requests = []
 
-    def complete(self, messages, *, tools=(), required_tool=None):
-        self.requests.append((tuple(messages), tuple(tools), required_tool))
+    def complete(self, messages, *, tools=()):
+        self.requests.append((tuple(messages), tuple(tools)))
         reply = next(self._replies)
         if isinstance(reply, GatewayError):
             raise reply
@@ -64,8 +64,7 @@ def test_assessment_preserves_objective_statuses_and_validates_document_citation
     assert findings["Model Documentation"].source_url.endswith("/models/model_card.md#L1")
     assert findings["AI Transparency"].status == "UNKNOWN"
     assert len(findings) == 5
-    messages, _, required_tool = model.requests[0]
-    assert required_tool is None
+    messages, _ = model.requests[0]
     request = json.loads(messages[-1].content)
     assert request["commit"] == SNAPSHOT.commit_sha
     assert {fact["control"]: fact["status"] for fact in request["facts"]} == {
@@ -683,12 +682,6 @@ def test_conflicting_agent_proposals_are_recorded_without_replacing_objective_re
     "heading", "irrelevant", "rate-limit", "timeout", "tool-limit", "round-limit", "deadline", "evidence-limit",
 ])
 def test_one_document_review_can_read_remaining_files_without_changing_valid_findings(scenario, monkeypatch):
-    from dataclasses import replace
-
-    import httpx
-
-    from scripts.evaluate_agent import COMMIT, TREE, _fixture_response
-
     quote = "An encoder-decoder speech recognition model."
     heading = scenario == "heading"
     target = "model_documentation" if heading else "ai_transparency"
@@ -740,12 +733,9 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
         ModelReply(json.dumps({target: negative, sibling: positive})),
         *retry_replies,
     ])
-    snapshot = replace(SNAPSHOT, commit_sha=COMMIT, tree_sha=TREE)
-
-    def respond(request):
-        return _fixture_response(snapshot.repository, docs, "docs/guide.md" if scenario == "rate-limit" else None, request)
-
-    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+    snapshot = SNAPSHOT
+    blocked_path = "docs/guide.md" if scenario == "rate-limit" else None
+    with repo_transport(objective=True, documents=docs, blocked_path=blocked_path) as transport:
         result = run_assessment(GitHubClient(transport), snapshot, model)
 
     findings = {name: finding for name, _, finding in result.controls}
@@ -851,13 +841,7 @@ def test_model_json_rejects_incomplete_and_ambiguous_replies(invalid):
     ("partial", "FAIL"), ("blocked", "PASS"),
 ])
 def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expected):
-    from dataclasses import replace
-    from functools import partial
-
-    import httpx
-    from scripts.evaluate_agent import COMMIT, TREE, _fixture_response
-
-    snapshot = replace(SNAPSHOT, commit_sha=COMMIT, tree_sha=TREE)
+    snapshot = SNAPSHOT
     use = "For interview transcription."
     limit = "Accuracy drops with overlapping speakers."
     documents = {"README.md": "# Demo", "model-card.md": f"# Model Card\n{use}\n{limit}"}
@@ -887,8 +871,7 @@ def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expec
         verdict(judgment),
         correction,
     ])
-    respond = partial(_fixture_response, snapshot.repository, documents, blocked)
-    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+    with repo_transport(objective=True, documents=documents, blocked_path=blocked) as transport:
         result = run_assessment(GitHubClient(transport), snapshot, model)
 
     findings = {name: finding for name, _, finding in result.controls}

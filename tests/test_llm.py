@@ -97,7 +97,7 @@ def test_chat_completions_tool_round_trip():
             reason = "stop"
         else:
             assert payload["tools"][0]["function"]["name"] == TOOL.name
-            assert payload["tool_choice"]["function"]["name"] == TOOL.name
+            assert "tool_choice" not in payload
             message = {
                 "role": "assistant",
                 "tool_calls": [
@@ -126,7 +126,7 @@ def test_chat_completions_tool_round_trip():
         http_client=httpx.Client(transport=httpx.MockTransport(reply)),
     ) as sdk:
         route = OpenAICompatible(sdk, "mac")
-        assistant = route.complete([PROMPT], tools=[TOOL], required_tool=TOOL.name)
+        assistant = route.complete([PROMPT], tools=[TOOL])
         (call,) = assistant.tool_calls
         assert call.name == TOOL.name
         final = route.complete([PROMPT, assistant, ToolResult(call.id, "example")], tools=[TOOL])
@@ -157,7 +157,7 @@ def test_anthropic_groups_tool_results_and_preserves_assistant_content():
             content = [{"type": "text", "text": "first and second"}]
             reason = "end_turn"
         else:
-            assert payload["tool_choice"] == {"type": "tool", "name": TOOL.name}
+            assert "tool_choice" not in payload
             content = tool_blocks
             reason = "tool_use"
         return httpx.Response(
@@ -181,7 +181,7 @@ def test_anthropic_groups_tool_results_and_preserves_assistant_content():
     ) as sdk:
         route = AnthropicMessages(sdk, "claude-test")
         messages = [PromptMessage("system", "Use the evidence."), PROMPT]
-        assistant = route.complete(messages, tools=[TOOL], required_tool=TOOL.name)
+        assistant = route.complete(messages, tools=[TOOL])
         assert [json.loads(call.arguments) for call in assistant.tool_calls] == [
             {"slot": 1}, {"slot": 2}
         ]

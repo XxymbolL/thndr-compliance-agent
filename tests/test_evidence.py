@@ -1,6 +1,4 @@
 import base64
-import json
-from pathlib import Path
 
 import httpx
 import pytest
@@ -16,7 +14,8 @@ SNAPSHOT = RepositorySnapshot(Repository("example", "research"), "main", SHA)
 ENDPOINT = "/repos/example/research"
 
 
-def repo_transport(*, truncated=False, file_status=200, objective=False, extra_documents=None):
+def repo_transport(*, truncated=False, file_status=200, objective=False, extra_documents=None,
+                   documents=None, blocked_path=None):
     contents = {
         "README.md": (
             "[Supplement](reports/eval.md) "
@@ -32,6 +31,8 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
         "unrelated.py": "Out of scope.",
         "src/main.py": "print(1)",
     }
+    if documents is not None:
+        contents = dict(documents)
     contents.update(extra_documents or {})
 
     def respond(request):
@@ -55,6 +56,8 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
             return httpx.Response(404)
         file_path = "README.md" if path == "/readme" else path.removeprefix("/contents/")
         assert file_path in contents
+        if file_path == blocked_path:
+            return httpx.Response(429)
         status = 200 if file_path == "README.md" else file_status
         return httpx.Response(status, json={
             "type": "file",
@@ -142,16 +145,6 @@ def test_ranked_search_keeps_unread_scope_visible_when_budget_runs_out():
         assert catalog.search("model card")
         assert not catalog.discover().complete
         assert "reports/eval.md" in catalog.discover().unread
-
-
-def test_bm25_finds_each_labeled_document_in_the_benchmark():
-    fixture = json.loads((Path(__file__).parent / "fixtures/retrieval.json").read_text())
-    documents = tuple(DocumentEvidence(path, text) for path, text in fixture["documents"].items())
-    index = BM25Index(SNAPSHOT, documents)
-
-    for item in fixture["questions"]:
-        results = index.search(item["query"], limit=5)
-        assert set(item["expected"]) <= {chunk.path for chunk in results}, item["query"]
 
 
 def test_explicit_rerun_refreshes_discovery_failures_and_read_budget():

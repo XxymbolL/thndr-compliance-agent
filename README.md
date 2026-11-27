@@ -24,7 +24,7 @@ MODEL=gpt-5.4-mini-2026-03-17
 API_KEY=your-openai-api-key
 ```
 
-OpenAI documents Chat Completions and function calling for this model. Direct OpenAI verification is pending a direct API key. The verified setup uses OmniRoute through its Chat Completions endpoint at `https://je.jerouter.web.id/v1` with model ID `deepseek-v4.1-flash`. For a gateway setup, use your own API key and select a pinned tool-capable model when reproducing the results. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+OpenAI documents Chat Completions and function calling for this model. Direct OpenAI verification is pending a direct API key. The latest live release check used Jerouter’s OpenAI-compatible endpoint at `https://je.jerouter.web.id/v1` with model ID `sensenova-flash-lite-unrestricted`. For a gateway setup, use your own API key and select a pinned tool-capable model when reproducing the results. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 
 For another provider, use its endpoint, tool-capable model ID, and API key with the matching protocol.
 
@@ -149,9 +149,11 @@ The full suite passed 187 tests. It covers report questions with an unavailable 
 
 ### Release verification on 2026-11-27
 
-The clean Python 3.11 suite passed 214 tests. The 16 original pressure cases passed on replay, including all nine previously failing cases. The replay supplies a follow-up fixture response for assessments that now request a correction. Controlled Chrome checks covered the same-commit retry, report downloads, session isolation, judgment recovery, unlinked limitations evidence, and unsupported chat measurements.
+The clean Python 3.11 suite passed 217 tests. All 16 original pressure cases passed on replay, including the nine initially failing cases. The replay supplies a follow-up fixture response for assessments that now request a correction. All 13 controlled Chrome checks passed. These cover same-commit retry, PDF and Markdown downloads, session isolation, judgment recovery, unlinked limitations evidence, and unsupported chat measurements.
 
-The live Whisper verification remains open. OmniRoute returned HTTP 503 for tool calls on the configured model and on alternate routes. The Whisper outage rerun returned six expected responses and four gateway-blocked responses. The assessment preserved two passes and the Security fail. Both document findings remained unknown. A healthy provider is needed to verify live document judgments and model-assisted follow-ups.
+During the earlier Jerouter outage, the Whisper rerun returned six repository or scope responses and four gateway-blocked responses. Later the gateway listed 43 model IDs. An automatic function-call round trip with a generated value passed for 19 IDs. The five fastest were retested twice. `sensenova-flash-lite-unrestricted` was the fastest among candidates with three successful trials, with a 7.93-second median.
+
+The selected model produced four `PASS`, one `FAIL`, and zero `UNKNOWN` at Whisper commit `86098128c0b4f24f0e2aa2994de830614b474227`. The first reviewer run passed 9 of 10 questions. The question about intended users hit a model response-format error when the saved assessment quote described only the model’s use. Chat now reuses an explicit audience statement from the cached source when available. The final assessment took 47.1 seconds and all 10 reviewer questions passed on the same commit. The live excerpts were independently verified at their pinned line ranges through GitHub REST.
 
 ### Historical OmniRoute runs
 

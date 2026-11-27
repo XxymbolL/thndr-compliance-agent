@@ -15,16 +15,16 @@ python -m pip install -e '.[dev]'
 test -f .env || cp .env.example .env
 ```
 
-For a direct OpenAI setup, put the following in the ignored local `.env` and replace the placeholder with your OpenAI API key.
+To reproduce the latest live Whisper verification, use the Jerouter setup below in the ignored local `.env` and replace the placeholder with your Jerouter API key.
 
 ```dotenv
 LLM_PROVIDER=openai
-BASE_URL=https://api.openai.com/v1
-MODEL=gpt-5.4-mini-2026-03-17
-API_KEY=your-openai-api-key
+BASE_URL=https://je.jerouter.web.id/v1
+MODEL=sensenova-flash-lite-unrestricted
+API_KEY=your-jerouter-api-key
 ```
 
-OpenAI documents Chat Completions and function calling for this model. Direct OpenAI verification is pending a direct API key. The latest live release check used Jerouter’s OpenAI-compatible endpoint at `https://je.jerouter.web.id/v1` with model ID `sensenova-flash-lite-unrestricted`. For a gateway setup, use your own API key and select a pinned tool-capable model when reproducing the results. [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+For direct OpenAI, set `BASE_URL=https://api.openai.com/v1`, `MODEL=gpt-5.4-mini-2026-03-17`, and use your OpenAI API key. Direct OpenAI verification is pending a direct API key. [OpenAI model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 
 For another provider, use its endpoint, tool-capable model ID, and API key with the matching protocol.
 

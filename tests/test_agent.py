@@ -28,6 +28,10 @@ def call(name, arguments=None):
     return ModelReply("", (ToolCall(name, name, json.dumps(arguments or {})),))
 
 
+def approvals(*supported):
+    return ModelReply(json.dumps({str(index): value for index, value in enumerate(supported)}))
+
+
 def test_assessment_preserves_objective_statuses_and_validates_document_citations():
     description = "An encoder-decoder model for speech recognition."
     model = ScriptedModel([
@@ -52,6 +56,7 @@ def test_assessment_preserves_objective_statuses_and_validates_document_citation
             },
         })),
         ModelReply("{}"),
+        approvals(True),
     ])
     with repo_transport(objective=True, extra_documents={"models/model_card.md": description}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -128,6 +133,7 @@ def test_rejected_tool_and_complete_review_are_recorded():
             }]},
         })),
         ModelReply("{}"),
+        approvals(True),
     ])
 
     with repo_transport(objective=True) as transport:
@@ -180,6 +186,7 @@ def test_a_substantive_readme_model_card_can_pass():
             },
         })),
         ModelReply("{}"),
+        approvals(True),
     ])
     with repo_transport(objective=True, extra_documents={"README.md": f"# Demo\n\n## Model Card\n\n{quote}"}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
@@ -254,6 +261,7 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
             call("read_document", {"path": "model-card.md"}),
             ModelReply(json.dumps({"model_documentation": judgment})),
             ModelReply("{}"),
+            *([approvals(True)] if judgment["status"] == "PASS" else []),
         ])
         result = run_assessment(github, SNAPSHOT, model, tools=tools)
         results.append(result)
@@ -484,6 +492,7 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
                         ToolCall("card", "read_document", '{"path":"model-card.md"}'))),
         ModelReply(json.dumps({target: negative, sibling: positive})),
         *retry_replies,
+        approvals(True),
     ])
     snapshot = SNAPSHOT
     blocked_path = "docs/guide.md" if scenario == "rate-limit" else None
@@ -493,7 +502,7 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     findings = {name: finding for name, _, finding in result.controls}
     assert result.snapshot == snapshot
     assert findings[sibling_title].status == "PASS"
-    assert findings[sibling_title].explanation == positive["explanation"]
+    assert findings[sibling_title].citations[0].quote == quote
     assert findings[target_title].status == ("FAIL" if scenario == "complete" else "UNKNOWN")
     if scenario != "round-limit":
         prompt = model.requests[2][0][-1].content
@@ -506,7 +515,7 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
         assert "tool-call limit" in findings[target_title].explanation
     elif scenario == "round-limit":
         assert "model-round limit" in findings[target_title].explanation
-        assert len(model.requests) == 2
+        assert len(model.requests) == 3
     elif scenario == "evidence-limit":
         assert "evidence budget" in findings[target_title].explanation
         assert result.coverage.partial == ("docs/guide.md",)
@@ -536,13 +545,14 @@ def test_assessment_recovers_unreadable_final_reply_using_existing_evidence(fina
         call("read_document", {"path": "models/model_card.md"}),
         ModelReply(final_reply),
         follow_up,
+        *([approvals(True)] if repair == "valid" else []),
     ])
     with repo_transport(objective=True, extra_documents={"models/model_card.md": quote}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
 
     findings = {title: finding for title, _, finding in result.controls}
-    assert len(model.requests) == 3
-    repair_request = model.requests[-1][0]
+    assert len(model.requests) == (4 if repair == "valid" else 3)
+    repair_request = model.requests[2][0]
     assert any(isinstance(message, ToolResult) and quote in message.content for message in repair_request)
     assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in repair_request)
     assert SNAPSHOT.commit_sha in repair_request[-1].content
@@ -620,6 +630,7 @@ def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expec
                              for i, path in enumerate(paths))),
         verdict(judgment),
         correction,
+        *([approvals(True, True)] if expected == "PASS" else [approvals(True)] if expected == "FAIL" else []),
     ])
     with repo_transport(objective=True, documents=documents, blocked_path=blocked) as transport:
         result = run_assessment(GitHubClient(transport), snapshot, model)
@@ -628,8 +639,8 @@ def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expec
     finding = findings["AI Transparency"]
     assert finding.status == expected
     assert findings["Documentation"].status == findings["Licensing"].status == "PASS"
-    assert len(model.requests) == 3
-    assert "conflict" in model.requests[-1][0][-1].content
+    assert len(model.requests) == (3 if expected == "UNKNOWN" else 4)
+    assert "conflict" in model.requests[2][0][-1].content
     if expected == "UNKNOWN":
         assert "conflict" in finding.explanation
         assert not finding.citations
@@ -664,15 +675,15 @@ def test_unlinked_limitations_file_blocks_absence_and_can_support_pass(recovered
             "status": "PASS", "explanation": "The model's use and limitations are documented.",
             "citations": [intended, {"kind": "limitation", "evidence_id": "file:LIMITATIONS.md", "quote": limitation}],
         }})) if recovered else GatewayError("LLM API returned HTTP 503.")
-        model = ScriptedModel([ModelReply("", calls), initial, retry])
+        model = ScriptedModel([ModelReply("", calls), initial, retry, approvals(True, True, True) if recovered else approvals(True)])
         result = run_assessment(github, SNAPSHOT, model, tools=tools)
 
     findings = {name: finding for name, _, finding in result.controls}
     assert "LIMITATIONS.md" in candidates and "LIMITATIONS.md" in result.coverage.reviewed
     assert findings["Model Documentation"].status == "PASS"
     finding = findings["AI Transparency"]
-    assert len(model.requests) == 3
-    assert "LIMITATIONS.md" in model.requests[-1][0][-1].content
+    assert len(model.requests) == 4
+    assert "LIMITATIONS.md" in model.requests[2][0][-1].content
     assert finding.status == ("PASS" if recovered else "UNKNOWN")
     if recovered:
         assert finding.citations[-1].source_url == SNAPSHOT.file_url("LIMITATIONS.md", line=1)
@@ -699,12 +710,13 @@ def test_missing_document_judgment_is_retried_without_replacing_a_valid_sibling(
             "model_documentation": {"status": "UNKNOWN"},
             **({"ai_transparency": corrective} if recovered else {}),
         })),
+        approvals(True, True, True) if recovered else approvals(True),
     ])
     with repo_transport(objective=True, extra_documents={card: quote + "\n" + limitation}) as transport:
         report = run_assessment(GitHubClient(transport), SNAPSHOT, model)
 
-    assert len(model.requests) == 3
-    repair = json.loads(model.requests[-1][0][-1].content.split("\n", 1)[1])
+    assert len(model.requests) == 4
+    repair = json.loads(model.requests[2][0][-1].content.split("\n", 1)[1])
     assert set(repair["controls"]) == {"ai_transparency"}
     findings = {name: finding for name, _, finding in report.controls}
     assert findings["Model Documentation"].status == "PASS"
@@ -714,35 +726,82 @@ def test_missing_document_judgment_is_retried_without_replacing_a_valid_sibling(
         assert "AI Transparency" in transparency.explanation
 
 
-@pytest.mark.parametrize(("quote", "expected"), [
-    ("In our evaluations, model accuracy does not drop with overlapping speech.", "UNKNOWN"),
-    ("The evaluation dataset's transcript quality degrades after noise is added.", "UNKNOWN"),
-    ("The model truncates inputs longer than thirty seconds.", "PASS"),
-    ("The model may omit words when tested with the benchmark viewer.", "PASS"),
-    ("The benchmark viewer rounds scores to two decimal places.", "UNKNOWN"),
-    ("Accuracy drops when speakers overlap.", "PASS"),
-    ("We recommend against use in high-risk domains, where flaws in accuracy can lead to harmful outcomes.", "PASS"),
-])
-def test_transparency_cannot_pass_from_authentic_but_irrelevant_limitation_quote(quote, expected):
-    card = "models/model_card.md"
-    description = "An encoder-decoder model transcribes speech."
-    use = "For offline transcription of interview recordings."
+@pytest.mark.parametrize("query,inventory_status", [("", None), ("model card", 503)])
+def test_negative_judgment_requires_successful_inventory(query, inventory_status):
+    from thndr_compliance.github import FileInventory, GitHubError
+
+    class GitHubWithoutReadme:
+        inventory_calls = 0
+
+        def get_readme(self, snapshot):
+            return None
+
+        def get_license(self, snapshot):
+            return None
+
+        def get_security_policy(self, snapshot):
+            return None
+
+        def list_files(self, snapshot):
+            self.inventory_calls += 1
+            if inventory_status:
+                raise GitHubError("GitHub returned HTTP 503.")
+            return FileInventory(frozenset({"model-card.md"}), True)
+
+    github = GitHubWithoutReadme()
+    verdict = ModelReply(json.dumps({
+        key: {"status": "FAIL", "explanation": "No evidence was found.", "citations": []}
+        for key in ("model_documentation", "ai_transparency")
+    }))
+    model = ScriptedModel([call("search_repository_evidence", {"query": query}), verdict, verdict])
+    result = run_assessment(github, SNAPSHOT, model)
+
+    assert github.inventory_calls == (1 if inventory_status else 0)
+    assert [finding.status for _, _, finding in result.controls][2:4] == ["UNKNOWN", "UNKNOWN"]
+    assert any("inventory" in issue.lower() for issue in result.coverage.issues)
+
+
+@pytest.mark.parametrize("case", ["stable_diffusion", "maintainer", "benchmark", "verifier_unavailable"])
+def test_document_controls_cross_check_citation_meaning(case):
+    # Excerpts from CompVis/stable-diffusion at 21f890f9da3cfbeaba8e2ac3c425ee9e998d5229.
+    card = "Stable_Diffusion_v1_Model_Card.md" if case == "stable_diffusion" else "model-card.md"
+    description = "Diffusion-based text-to-image generation model"
+    use = "The model is intended for research purposes only."
+    limitation = "The model cannot render legible text"
+    if case == "maintainer":
+        description = use = "The repository is maintained by the engineering team."
+    if case == "benchmark":
+        limitation = "The benchmark viewer rounds scores to two decimal places."
+    text = f"# Model Card\n{description}\n{use}\n## Limitations\n{limitation}"
+
+    def judgment(*claims):
+        return {"status": "PASS", "explanation": "Draft assertion.", "citations": [
+            {"evidence_id": f"file:{card}", "kind": kind, "quote": quote} for kind, quote in claims
+        ]}
+
     model = ScriptedModel([
         call("read_document", {"path": card}),
         ModelReply(json.dumps({
-            "model_documentation": {"status": "PASS", "explanation": description, "citations": [
-                {"kind": "model_card", "evidence_id": f"file:{card}", "quote": description}]},
-            "ai_transparency": {"status": "PASS", "explanation": "Both topics are documented.", "citations": [
-                {"kind": "intended_use", "evidence_id": f"file:{card}", "quote": use},
-                {"kind": "limitation", "evidence_id": f"file:{card}", "quote": quote}]},
+            "model_documentation": judgment(("model_card", description)),
+            "ai_transparency": judgment(("intended_use", use), ("limitation", limitation)),
         })),
-        ModelReply("{}"),
+        GatewayError("Verifier unavailable.") if case == "verifier_unavailable" else ModelReply(json.dumps({
+            "0": case != "maintainer", "1": case != "maintainer", "2": case != "benchmark",
+        })),
     ])
-    with repo_transport(objective=True, extra_documents={card: "\n".join((description, use, quote))}) as transport:
+    with repo_transport(objective=True, extra_documents={card: text}) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
-    findings = {name: finding for name, _, finding in result.controls}
-    assert findings["Model Documentation"].status == "PASS"
-    assert findings["AI Transparency"].status == expected
-    if expected == "UNKNOWN":
-        assert "limitation" in model.requests[-1][0][-1].content
-        assert not findings["AI Transparency"].citations
+
+    expected = {
+        "stable_diffusion": ["PASS", "PASS"], "maintainer": ["UNKNOWN", "UNKNOWN"],
+        "benchmark": ["PASS", "UNKNOWN"], "verifier_unavailable": ["UNKNOWN", "UNKNOWN"],
+    }[case]
+    assert [finding.status for _, _, finding in result.controls][2:4] == expected
+    assert len(model.requests) == 3
+    messages, tools = model.requests[-1]
+    assert not tools and len(messages) == 2
+    assert all(quote in messages[-1].content for quote in (description, use, limitation))
+    assert "Draft assertion." not in messages[-1].content
+    if case == "stable_diffusion":
+        assert result.controls[2][2].source_url == SNAPSHOT.file_url(card, line=2)
+        assert result.controls[3][2].citations[-1].source_url == SNAPSHOT.file_url(card, line=5)

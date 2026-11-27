@@ -18,7 +18,7 @@ from thndr_compliance.retrieval import BM25Index, EvidenceChunk
 TEXT_EXTENSIONS = {".adoc", ".htm", ".html", ".markdown", ".md", ".mdx", ".rst", ".txt"}
 UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".rtf"}
 EXTENSIONLESS_DOC = re.compile(r"(?:readme|limitations?|intended[-_ ]?use|usage|documentation)", re.I)
-MODEL_CARD = re.compile(r"model[-_ .]?cards?(?:[-_ .].+)?", re.IGNORECASE)
+MODEL_CARD = re.compile(r"(?:^|[-_ .])model[-_ .]?cards?(?=$|[-_ .])", re.IGNORECASE)
 MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
 
 
@@ -122,8 +122,12 @@ class EvidenceCatalog:
                 self._rebuild_candidates()
         return self._readme
 
+    @property
+    def inventory_pending(self) -> bool:
+        return self._inventory is None and self._inventory_error is None
+
     def discover(self) -> Coverage:
-        if self._inventory is None and self._inventory_error is None:
+        if self.inventory_pending:
             try:
                 self._inventory = self._github.list_files(self.snapshot)
             except GitHubError as error:
@@ -144,7 +148,9 @@ class EvidenceCatalog:
         issues = []
         if self._inventory_error is not None:
             issues.append(f"File inventory: {self._inventory_error}")
-        elif self._inventory is not None and not self._inventory.complete:
+        elif self._inventory is None:
+            issues.append("GitHub file inventory has not been loaded.")
+        elif not self._inventory.complete:
             issues.append("GitHub returned a truncated file inventory.")
         if self._readme_error is not None:
             issues.append(f"README: {self._readme_error}")
@@ -187,7 +193,7 @@ class EvidenceCatalog:
 
     def search(self, query: str, *, limit: int = 5) -> tuple[EvidenceChunk, ...]:
         if not query.strip() or len(query) > 500 or not 1 <= limit <= 10:
-            raise GitHubError("Supply a search query of up to 500 characters and a result limit from 1 to 10.")
+            raise ValueError("Supply a search query of up to 500 characters and a result limit from 1 to 10.")
         pending = self.discover().unread
         while pending and self._can_read():
             try:
@@ -251,8 +257,8 @@ def named_transparency_kind(path: str) -> str | None:
 
 def is_model_card_path(path: str) -> bool:
     file = PurePosixPath(path)
-    named_card = (_is_text(path) or not file.suffix) and MODEL_CARD.fullmatch(file.stem)
-    return bool(named_card or (_is_text(path) and any(MODEL_CARD.fullmatch(part) for part in file.parts[:-1])))
+    named_card = (_is_text(path) or not file.suffix) and MODEL_CARD.search(file.stem)
+    return bool(named_card or (_is_text(path) and any(MODEL_CARD.search(part) for part in file.parts[:-1])))
 
 
 def _linked_path(target: str, source: str, snapshot: RepositorySnapshot) -> str | None:

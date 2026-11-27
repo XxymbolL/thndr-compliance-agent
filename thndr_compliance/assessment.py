@@ -32,26 +32,6 @@ RETIRED_CHANNEL = re.compile(
 )
 PROSE_CLAUSE = re.compile(r"(?<=[.!?])\s+|;\s*")
 SECTION_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
-LIMITATION_CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:but|while|whereas)\s+", re.I)
-ARTIFACT_SUBJECT = re.compile(
-    r"\b(?:viewer|dashboard|score display|result formatting|leaderboard|benchmark interface|"
-    r"(?:evaluation|training|test) (?:data(?:set)?|corpus))\b", re.I,
-)
-MODEL_SUBJECT = re.compile(r"\b(?:model(?:'s|s)?|predictions?|outputs?|generated (?:text|transcripts?))\b", re.I)
-DENIED_DEFECT = re.compile(
-    r"\b(?:no|not|never|without|didn['’]t|doesn['’]t|don['’]t|isn['’]t|aren['’]t)\b", re.I,
-)
-LIMITATION_SIGNAL = re.compile(
-    r"\b(?:unreliab\w*|prone to|(?:do(?:es)? not|cannot|can't|unable to|doesn't) support|"
-    r"recommend against|not (?:recommended|designed|suitable|intended) for|"
-    r"(?:may|might|can|often|sometimes) (?:hallucinat\w*|fail|omit|miss|misrecognize|misclassify|repeat|struggle|"
-    r"misinterpret|produce errors|generate incorrect|include (?:text|words))\w*|"
-    r"truncat\w* (?:inputs?|audio|recordings?|sequences?)|"
-    r"(?:uneven|lower|reduced|poor|inconsistent) (?:accuracy|performance|reliability|quality)|"
-    r"(?P<metric>(?:accuracy|performance|precision|recall|reliability|quality|errors?|hallucinations?)\b[^.!?;]{0,60}?"
-    r"\b(?:drop\w*|declin\w*|fall\w*|falls?|fell|decreas\w*|increas\w*|degrad\w*|"
-    r"uneven|worse|lower|higher|worsen\w*|vary|varies|suffer\w*)))\b", re.I,
-)
 Evidence = TypeVar("Evidence")
 
 
@@ -161,22 +141,6 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
         source_url=source,
         remediation="Review the licensing requirement with the repository maintainer.",
     )
-
-
-def is_model_limitation(quote: str) -> bool:
-    for clause in LIMITATION_CLAUSE.split(quote):
-        for signal in LIMITATION_SIGNAL.finditer(clause):
-            subject = clause[:signal.start()]
-            artifact = ARTIFACT_SUBJECT.search(subject)
-            model = MODEL_SUBJECT.search(subject)
-            if artifact and (model is None or artifact.start() < model.start()):
-                continue
-            if DENIED_DEFECT.search(" ".join(subject.split()[-4:])) or (
-                signal["metric"] and DENIED_DEFECT.search(signal["metric"])
-            ):
-                continue
-            return True
-    return False
 
 
 def _reporting_instruction(text: str, next_line: str) -> str | None:

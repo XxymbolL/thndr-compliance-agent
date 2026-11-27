@@ -474,7 +474,8 @@ def test_named_documentation_finding_explains_saved_review_coverage():
                      "What can you conclude about Model Documentation at this commit, and which evidence or review "
                      "limits justify that conclusion? Cite the assessment finding.", report=report)
     assert answer.status == "answer"
-    assert "Reviewed in full: 1" in answer.text and "model-card.md" in answer.text
+    assert "Reviewed in full: 1" in answer.text and "README.md" in answer.text
+    assert "model-card.md" in answer.text and "rate limit" in answer.text
     assert [finding.control for finding in answer.findings] == ["Model Documentation"]
 
 

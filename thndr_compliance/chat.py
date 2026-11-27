@@ -228,6 +228,8 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
         ref = references["Model Documentation"]
         coverage = report.coverage
         parts = [_finding_text(ref), f"Reviewed in full: {len(coverage.reviewed)} document(s)."]
+        if coverage.reviewed:
+            parts.append("\n".join(f"- `{path}`" for path in coverage.reviewed))
         if not coverage.complete:
             parts.append(coverage.blocker())
         return ChatAnswer("answer", "\n\n".join(parts), _saved_citations(ref.control, entries, tools), (ref,))

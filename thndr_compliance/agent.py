@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
 from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path, named_transparency_kind
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
+from thndr_compliance.retrieval import TOKEN
 from thndr_compliance.llm import (
     DEFAULT_ASSESSMENT_TIMEOUT_SECONDS,
     GatewayError,
@@ -347,6 +348,26 @@ class EvidenceTools:
         if end != line:
             permalink += f"-L{end}"
         return Citation(permalink, quote, kind if kind in ("model_card", "intended_use", "limitation") else None)
+
+    def shared_passages(self, terms: set[str], *, limit: int) -> tuple[Citation, ...]:
+        """Select matching lines only from evidence already shared in this turn."""
+        matches = []
+        for key, source in self._seen.items():
+            for line in source.text.split("\n"):
+                quote = line.strip()
+                if not 20 <= len(quote) <= 800 or quote.startswith("#"):
+                    continue
+                words = {word.rstrip("s") for word in TOKEN.findall(quote.casefold())}
+                if overlap := len(terms & words):
+                    matches.append((overlap, key, quote))
+        matches.sort(key=lambda item: -item[0])
+        citations = {}
+        for _, key, quote in matches:
+            if citation := self.citation({"evidence_id": key, "quote": quote}):
+                citations[citation] = None
+                if len(citations) == limit:
+                    break
+        return tuple(citations)
 
     def citation_context(self, citation: Citation) -> str:
         url = urlsplit(citation.source_url)

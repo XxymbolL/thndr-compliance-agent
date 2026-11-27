@@ -14,6 +14,7 @@ from thndr_compliance.agent import (
 from thndr_compliance.assessment import Citation
 from thndr_compliance.chat_scope import snapshot_mismatch
 from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessage, model_client_from_env
+from thndr_compliance.retrieval import TOKEN
 
 SCOPE_LIMIT = (
     "This chat covers the five repository controls and the evidence at the active commit. "
@@ -31,6 +32,8 @@ METRIC_VALUE = re.compile(
     r"([+-]?\d+(?:[.,]\d+)*)\b", re.I,
 )
 GUARANTEE = re.compile(r"\b(?:guarantee\w*|assurance\w*|always|never fails)\b", re.I)
+QUOTE_FALLBACK = re.compile(r"\b(?:if|otherwise)\b[^?!.]{0,120}?\b(?:quote|cite)\s+([^?!.]+)", re.I)
+FALLBACK_WORDS = {"general", "qualitative", "documented", "limitation", "relevant", "statement", "passage"}
 
 CHAT_PROMPT = """Answer questions about the active public GitHub repository and its five controls:
 Documentation, Licensing, Model Documentation, AI Transparency, and Security.
@@ -48,8 +51,9 @@ question. The app displays the actual findings. To reason from a finding in a pa
 evidence_id alone. To cite its excerpt, use the nested evidence_id alone. For new document or
 search evidence, include its evidence_id and a verbatim quote.
 
-Address each supported part. If a requested value or narrow subgroup is undocumented, offer
-any requested qualitative evidence at its documented scope. Broaden the search to find that
+Address each supported part. Put missing evidence only in unanswered. Keep each supported claim
+separate from any statement about what is missing. If a requested value or narrow subgroup is
+undocumented, offer any requested qualitative evidence at its documented scope. Broaden the search to find that
 evidence when needed. Use short verbatim phrases from the question in unanswered for the missing
 parts. Use unverified only when neither a finding nor a useful part can be supported.
 For measurements or guarantees, cite the complete relevant sentence or table entry with the
@@ -68,7 +72,9 @@ security policy does not establish a vulnerability. A repository license does no
 rights to training data. Incomplete evidence does not prove absence. A general observation does
 not establish a subgroup-specific result. For numeric measurements and assurances, check the exact
 value, units, metric, population, and strength of the claim. If a passage will be shown verbatim,
-confirm that the displayed passage preserves qualifications from its surrounding context."""
+confirm that the displayed passage preserves qualifications from its surrounding context.
+For a fallback entry, the claim is the quoted passage. Confirm it directly addresses the
+requested qualitative fallback at its documented scope. It can do so without a rate or subgroup."""
 
 
 @dataclass(frozen=True)
@@ -180,6 +186,36 @@ def _prepare_part(part: _AnswerPart) -> _AnswerPart | None:
     return None
 
 
+def _claim_check(part: _AnswerPart, prepared: _AnswerPart, tools: EvidenceTools, question: str) -> dict:
+    return {
+        "question": question,
+        "claim": part.text,
+        "displayed_passage": prepared.text if prepared is not part else None,
+        "sources": [
+            {"quote": citation.quote, "context": tools.citation_context(citation)}
+            for citation in prepared.citations
+        ],
+        "findings": [asdict(finding) for finding in part.findings],
+    }
+
+
+def _fallback_parts(draft: _Draft, tools: EvidenceTools, question: str) -> tuple[_AnswerPart, ...]:
+    requested = QUOTE_FALLBACK.search(question)
+    if not requested or (draft.parts and not draft.unanswered and not draft.incomplete):
+        return ()
+    terms = {word.rstrip("s") for word in TOKEN.findall(requested[1].casefold()) if len(word) > 3}
+    shared = tools.shared_passages(terms - FALLBACK_WORDS, limit=3)
+    cited = tuple(citation for part in draft.parts for citation in part.citations)
+    candidates = []
+    for citation in dict.fromkeys((*shared, *cited)):
+        part = _AnswerPart(citation.quote, (citation,), ())
+        if _prepare_part(part) is part:
+            candidates.append(part)
+            if len(candidates) == 3:
+                break
+    return tuple(candidates)
+
+
 def _verified_answer(model: ModelClient, draft: _Draft, tools: EvidenceTools, question: str) -> ChatAnswer:
     candidates = []
     checks = []
@@ -188,17 +224,10 @@ def _verified_answer(model: ModelClient, draft: _Draft, tools: EvidenceTools, qu
         if prepared is None:
             continue
         candidates.append(prepared)
-        checks.append({
-            "question": question,
-            "claim": part.text,
-            "displayed_passage": prepared.text if prepared is not part else None,
-            "sources": [
-                {"quote": citation.quote, "context": tools.citation_context(citation)}
-                for citation in prepared.citations
-            ],
-            "findings": [asdict(finding) for finding in part.findings],
-        })
+        checks.append(_claim_check(part, prepared, tools, question))
 
+    fallbacks = _fallback_parts(draft, tools, question)
+    checks.extend(_claim_check(part, part, tools, question) | {"fallback": True} for part in fallbacks)
     failure = ""
     try:
         supported = verify_claims(model, CHAT_REVIEW, checks)
@@ -206,9 +235,15 @@ def _verified_answer(model: ModelClient, draft: _Draft, tools: EvidenceTools, qu
         supported = set()
         failure = f"Claim verification could not finish. {error}"
     accepted = [part for index, part in enumerate(candidates) if index in supported]
+    incomplete = draft.incomplete or len(accepted) != len(draft.parts)
+    if not any(part.citations for part in accepted):
+        for index, part in enumerate(fallbacks, start=len(candidates)):
+            if index in supported:
+                accepted.append(part)
+                incomplete = True
+                break
     notes = list(dict.fromkeys(part.text for part in accepted))
     notes.extend(f"I could not verify {topic} at this commit." for topic in draft.unanswered)
-    incomplete = draft.incomplete or len(accepted) != len(draft.parts)
     if failure:
         notes.append(failure)
     elif incomplete and accepted and not draft.unanswered:
@@ -262,7 +297,8 @@ def _ask_model(
     reply = run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget)
     draft = _parse_draft(parse_model_json(reply), tools, question)
     needs_repair = draft is None or (
-        isinstance(draft, _Draft) and not (draft.parts or draft.findings) and tools.has_shared_evidence
+        isinstance(draft, _Draft) and not draft.parts and tools.has_shared_evidence
+        and (not draft.findings or bool(draft.unanswered and QUOTE_FALLBACK.search(question)))
     )
     if needs_repair and budget.replies:
         messages.pop()  # Keep the tool evidence in the correction request.
@@ -277,5 +313,9 @@ def _ask_model(
         return draft
     if draft is not None:
         return _verified_answer(model, draft, tools, question)
+    if tools.has_shared_evidence and QUOTE_FALLBACK.search(question):
+        answer = _verified_answer(model, _Draft(incomplete=True), tools, question)
+        if answer.status == "answer":
+            return answer
     limit = " The model-round limit was reached." if not budget.replies else ""
     return ChatAnswer("unverified", INVALID_REPLY + limit)

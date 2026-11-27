@@ -286,7 +286,8 @@ def test_chat_recovers_a_qualitative_answer_and_withholds_an_unsupported_measure
     assert answer.citations[0].quote == quote
     messages, tools = model.requests[-1]
     assert not tools
-    assert len(json.loads(messages[-1].content)) == 1
+    checks = json.loads(messages[-1].content)
+    assert checks and all("99%" not in check["claim"] for check in checks)
 
 
 def test_numeric_claim_is_rendered_as_the_verified_qualified_passage():
@@ -402,3 +403,25 @@ def test_document_path_is_not_interpreted_as_a_repository_switch():
 
     assert answer.status == "unverified"
     assert len(model.requests) == 1
+
+
+def test_qualitative_quote_survives_rejection_of_a_broader_absence_claim():
+    quote = "Predictions may include words that were never spoken, a behavior known as hallucination."
+    question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({
+            "status": "answer",
+            "parts": [{"text": "No Spanish rate is documented anywhere in the repository. " + quote,
+                       "citations": [{"evidence_id": "file:model-card.md", "quote": quote}]}],
+            "unanswered": ["Spanish hallucination rate"],
+        })),
+        approvals(False, True),
+    ])
+    with repo_transport(extra_documents={"model-card.md": f"# Model card\n{quote}"}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+
+    assert "No Spanish rate is documented anywhere" not in answer.text
+    assert quote in answer.text and "I could not verify Spanish hallucination rate" in answer.text
+    assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=2)
+    assert len(model.requests) == 3

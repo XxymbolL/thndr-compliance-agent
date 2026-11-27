@@ -55,7 +55,9 @@ QUALITATIVE_OUTCOME = re.compile(
 )
 CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:and|but|while|whereas)\s+", re.I)
 NUMBERED_LINE = re.compile(r"^[ \t]*(?:[0-9]+[.)]|\([0-9]+\))[ \t]+", re.M)
-REFERENCE_MARKER = re.compile(r"\[(?:[0-9]+|(?:source|finding) [0-9]+)\]|\bSOC[ -]?2\b|\bISO[ -]?27001\b", re.I)
+REFERENCE_MARKER = re.compile(
+    r"\[[0-9]+\]|\b(?:source|finding) [0-9]+\b|\bSOC[ -]?2\b|\bISO[ -]?27001\b", re.I,
+)
 USE_CAUTION = re.compile(
     r"\b(?:recommend(?:s|ed)? against|caution(?:s|ed)? against|advise(?:s|d)? against|"
     r"not (?:recommended|appropriate|suitable|intended) (?:for|to))\b", re.I,

@@ -1,3 +1,4 @@
+import re
 from html import escape
 from pathlib import Path
 
@@ -265,6 +266,43 @@ def _tool_activity_row(container, event):
     )
 
 
+def _answer_table(text):
+    def cells(line):
+        values = re.split(r"(?<!\\)\|", line.strip())
+        if values[0] == "":
+            values = values[1:]
+        if values and values[-1] == "":
+            values = values[:-1]
+        return [value.strip().replace(r"\|", "|") for value in values]
+
+    rows = [cells(line) for line in text.splitlines()]
+    if len(rows) < 3:
+        return None
+    headers, separator, *body = rows
+    if (len(headers) < 2 or len(set(headers)) != len(headers) or not all(headers)
+            or any(len(row) != len(headers) for row in rows)
+            or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator)):
+        return None
+
+    columns = "".join(f'<th scope="col">{escape(header)}</th>' for header in headers)
+    contents = "".join("<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>" for row in body)
+    return (f'<div class="th-chat-answer-table"><table><thead><tr>{columns}</tr></thead>'
+            f"<tbody>{contents}</tbody></table></div>")
+
+
+def _chat_answer_body(answer):
+    paragraphs = answer.split("\n\n")
+    tables = [_answer_table(paragraph) for paragraph in paragraphs]
+    if not any(tables):
+        st.text(answer)
+        return
+    for paragraph, table in zip(paragraphs, tables):
+        if table:
+            st.html(table)
+        elif paragraph:
+            st.text(paragraph)
+
+
 def _chat_message(turn, index):
     _chat_question(turn.question, index)
     with st.chat_message("assistant", avatar=":material/chat:"):
@@ -272,7 +310,7 @@ def _chat_message(turn, index):
             panel = st.expander(f"Tool activity · {len(turn.activity)}")
             for event in turn.activity:
                 _tool_activity_row(panel, event)
-        st.text(turn.answer)
+        _chat_answer_body(turn.answer)
         if turn.findings:
             with st.expander("Assessment findings", expanded=True):
                 for finding in turn.findings:

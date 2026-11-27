@@ -118,6 +118,16 @@
     overflow-wrap: anywhere;
 }
 
+.th-chat-answer-table { overflow-x: auto; }
+.th-chat-answer-table table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+.th-chat-answer-table :is(th, td) {
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--th-line);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+
 :is(.st-key-chat_context, .st-key-conversation) {
     --th-pane-height: clamp(29rem, calc(100dvh - 13.5rem), 48rem);
     height: var(--th-pane-height);

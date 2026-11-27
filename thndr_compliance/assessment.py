@@ -19,27 +19,38 @@ DOCUMENTATION_CRITERION = "The repository contains a README with non-whitespace 
 LICENSING_CRITERION = "The repository uses MIT or Apache 2.0."
 SECURITY_CRITERION = "The repository contains a security reporting policy."
 APPROVED_LICENSES = {"MIT", "Apache-2.0"}
-REPORTING_ACTION = re.compile(r"\b(?:report|reporting|submit|disclose|contact|email)\b", re.I)
+REPORTING_ACTION = re.compile(r"\b(?:report|submit|disclose|contact|e-?mail|send|file)\b", re.I)
 SECURITY_CONTEXT = re.compile(r"\b(?:vulnerabilit\w*|security (?:issue|advisory|advisories|bug|team)|disclosure)\b", re.I)
 REPORTING_CHANNEL = re.compile(
-    r"\b(?:e-?mail|security advisor(?:y|ies)|security team)\b|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}",
-    re.I,
+    r"\bGitHub Security Advisor(?:y|ies)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I,
 )
-PROHIBITION = re.compile(r"\b(?:do not|don't|never|avoid)\b", re.I)
+REPORTING_LINK = re.compile(r"\b(?:at|to|via|through|using|use)\s+[^.;\n]{0,90}?https://[^\s<>]+", re.I)
+PROHIBITION = re.compile(r"\b(?:do not|don['’]t|never|avoid|must not|should not)\b", re.I)
+RETIRED_CHANNEL = re.compile(
+    r"\b(?:discontinued|retired|formerly|previously|no longer (?:monitored|accept\w*|available)|"
+    r"(?:reporting|channel|form|mailbox)\b[^.!?;]{0,50}\b(?:closed|disabled|inactive|unavailable))\b", re.I,
+)
+PROSE_CLAUSE = re.compile(r"(?<=[.!?])\s+|;\s*")
 SECTION_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
 LIMITATION_CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:but|while|whereas)\s+", re.I)
 ARTIFACT_SUBJECT = re.compile(
-    r"\b(?:viewer|dashboard|score display|result formatting|leaderboard|benchmark interface)\b", re.I,
+    r"\b(?:viewer|dashboard|score display|result formatting|leaderboard|benchmark interface|"
+    r"(?:evaluation|training|test) (?:data(?:set)?|corpus))\b", re.I,
+)
+MODEL_SUBJECT = re.compile(r"\b(?:model(?:'s|s)?|predictions?|outputs?|generated (?:text|transcripts?))\b", re.I)
+DENIED_DEFECT = re.compile(
+    r"\b(?:no|not|never|without|didn['’]t|doesn['’]t|don['’]t|isn['’]t|aren['’]t)\b", re.I,
 )
 LIMITATION_SIGNAL = re.compile(
     r"\b(?:unreliab\w*|prone to|(?:do(?:es)? not|cannot|can't|unable to|doesn't) support|"
     r"recommend against|not (?:recommended|designed|suitable|intended) for|"
     r"(?:may|might|can|often|sometimes) (?:hallucinat\w*|fail|omit|miss|misrecognize|misclassify|repeat|struggle|"
     r"misinterpret|produce errors|generate incorrect|include (?:text|words))\w*|"
+    r"truncat\w* (?:inputs?|audio|recordings?|sequences?)|"
     r"(?:uneven|lower|reduced|poor|inconsistent) (?:accuracy|performance|reliability|quality)|"
-    r"(?:accuracy|performance|precision|recall|reliability|quality|errors?|hallucinations?)\b[^.!?;]{0,60}?"
+    r"(?P<metric>(?:accuracy|performance|precision|recall|reliability|quality|errors?|hallucinations?)\b[^.!?;]{0,60}?"
     r"\b(?:drop\w*|declin\w*|fall\w*|falls?|fell|decreas\w*|increas\w*|degrad\w*|"
-    r"uneven|worse|lower|higher|worsen\w*|vary|varies|suffer\w*))\b", re.I,
+    r"uneven|worse|lower|higher|worsen\w*|vary|varies|suffer\w*)))\b", re.I,
 )
 Evidence = TypeVar("Evidence")
 
@@ -161,8 +172,36 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
 
 
 def is_model_limitation(quote: str) -> bool:
-    return any(not ARTIFACT_SUBJECT.search(clause) and LIMITATION_SIGNAL.search(clause)
-               for clause in LIMITATION_CLAUSE.split(quote))
+    for clause in LIMITATION_CLAUSE.split(quote):
+        for signal in LIMITATION_SIGNAL.finditer(clause):
+            subject = clause[:signal.start()]
+            artifact = ARTIFACT_SUBJECT.search(subject)
+            model = MODEL_SUBJECT.search(subject)
+            if artifact and (model is None or artifact.start() < model.start()):
+                continue
+            if DENIED_DEFECT.search(" ".join(subject.split()[-4:])) or (
+                signal["metric"] and DENIED_DEFECT.search(signal["metric"])
+            ):
+                continue
+            return True
+    return False
+
+
+def _reporting_instruction(text: str, next_line: str) -> str | None:
+    clauses = PROSE_CLAUSE.split(text)
+    for index, clause in enumerate(clauses):
+        if PROHIBITION.search(clause) or RETIRED_CHANNEL.search(clause):
+            continue
+        action = REPORTING_ACTION.search(clause)
+        if not action:
+            continue
+        after_action = clause[action.end():]
+        if not (REPORTING_CHANNEL.search(after_action) or REPORTING_LINK.search(after_action)):
+            continue
+        following = clauses[index + 1] if index + 1 < len(clauses) else next_line
+        if not RETIRED_CHANNEL.search(following):
+            return clause
+    return None
 
 
 def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | None) -> Finding:
@@ -190,9 +229,10 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             title = heading[1]
             reporting_heading = number if SECURITY_CONTEXT.search(title) and not PROHIBITION.search(title) else None
             continue
-        if PROHIBITION.search(text) or not (REPORTING_ACTION.search(text) and REPORTING_CHANNEL.search(text)):
+        next_line = lines[number].strip() if number < len(lines) else ""
+        if (instruction := _reporting_instruction(text, next_line)) is None:
             continue
-        explicit_context = SECURITY_CONTEXT.search(text)
+        explicit_context = SECURITY_CONTEXT.search(instruction)
         if not explicit_context and reporting_heading is None:
             continue
         start = number if explicit_context else reporting_heading

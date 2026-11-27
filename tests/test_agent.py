@@ -1084,6 +1084,10 @@ def test_missing_document_judgment_is_retried_without_replacing_a_valid_sibling(
 
 
 @pytest.mark.parametrize(("quote", "expected"), [
+    ("In our evaluations, model accuracy does not drop with overlapping speech.", "UNKNOWN"),
+    ("The evaluation dataset's transcript quality degrades after noise is added.", "UNKNOWN"),
+    ("The model truncates inputs longer than thirty seconds.", "PASS"),
+    ("The model may omit words when tested with the benchmark viewer.", "PASS"),
     ("The benchmark viewer rounds scores to two decimal places.", "UNKNOWN"),
     ("Accuracy drops when speakers overlap.", "PASS"),
     ("We recommend against use in high-risk domains, where flaws in accuracy can lead to harmful outcomes.", "PASS"),

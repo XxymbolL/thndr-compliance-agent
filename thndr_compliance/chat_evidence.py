@@ -7,7 +7,12 @@ from thndr_compliance.assessment import Citation
 from thndr_compliance.retrieval import TOKEN
 
 NUMERIC_QUESTION = re.compile(
-    r"\b(?:percent(?:age)?|numeric|numbers?|rates?|how (?:many|much|often)|berapa|persentase|angka)\b|%",
+    r"\b(?:how (?:many|much|often)|berapa)\b"
+    r"|\b(?:what|which|by what) (?:was |is |were |are )?(?:the )?(?:exact |actual |measured |reported )?"
+    r"(?:percent(?:age)?|numeric value|number)\b"
+    r"|\bwhat (?:is the |was the |exact |actual |measured |reported )(?:[\w-]+ ){0,5}rate\b"
+    r"|\b(?:give|provide|report|include) (?:me )?(?:an? |the )?(?:exact |numeric |measured )?"
+    r"(?:percent(?:age)?|number|value in percent)\b",
     re.IGNORECASE,
 )
 PERCENT_QUESTION = re.compile(r"\b(?:percent(?:age)?|persen(?:tase)?)\b|%", re.IGNORECASE)
@@ -49,6 +54,12 @@ QUALITATIVE_OUTCOME = re.compile(
     r"lebih (?:buruk|baik|sering|jarang)|menurun|meningkat)\b", re.I,
 )
 CLAUSE = re.compile(r"(?<=[.!?])\s+|[\n;]+|,?\s+\b(?:and|but|while|whereas)\s+", re.I)
+NUMBERED_LINE = re.compile(r"^[ \t]*(?:[0-9]+[.)]|\([0-9]+\))[ \t]+", re.M)
+REFERENCE_MARKER = re.compile(r"\[(?:[0-9]+|(?:source|finding) [0-9]+)\]|\bSOC[ -]?2\b|\bISO[ -]?27001\b", re.I)
+USE_CAUTION = re.compile(
+    r"\b(?:recommend(?:s|ed)? against|caution(?:s|ed)? against|advise(?:s|d)? against|"
+    r"not (?:recommended|appropriate|suitable|intended) (?:for|to))\b", re.I,
+)
 STOP = frozenset("""
     a an and are as at be been by can card citation cite did do does exact for from give had has have
     how i in is it many measured me model much number numeric observed of on or percentage percent
@@ -77,7 +88,12 @@ def _quantities(text: str) -> set[tuple[str, bool]]:
 
 
 def has_quantity(text: str) -> bool:
-    return bool(QUANTITY.search(text) or SPELLED_PERCENT.search(text))
+    prose = _claim_prose(text)
+    return bool(QUANTITY.search(prose) or SPELLED_PERCENT.search(prose))
+
+
+def _claim_prose(text: str) -> str:
+    return REFERENCE_MARKER.sub("", NUMBERED_LINE.sub("", text))
 
 
 def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...]) -> tuple[Citation, ...]:
@@ -86,6 +102,7 @@ def numeric_sources(question: str, answer: str, citations: tuple[Citation, ...])
     needs_percent = PERCENT_QUESTION.search(question) is not None
     relative_question = RELATIVE_QUESTION.search(question) is not None
     selected = []
+    answer = _claim_prose(answer)
     if SPELLED_PERCENT.search(answer):
         return ()
     for clause in CLAUSE.split(answer):

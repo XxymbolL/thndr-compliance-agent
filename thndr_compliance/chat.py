@@ -13,7 +13,8 @@ from thndr_compliance.agent import (
 )
 from thndr_compliance.assessment import Citation
 from thndr_compliance.chat_evidence import (
-    FALLBACK, NUMERIC_QUESTION, covers_scope, has_quantity, numeric_sources, qualitative_sources, transparency_scope,
+    FALLBACK, NUMERIC_QUESTION, USE_CAUTION, covers_scope, has_quantity, numeric_sources, qualitative_sources,
+    transparency_scope,
 )
 from thndr_compliance.chat_scope import revision_mismatch
 from thndr_compliance.github import SECURITY_PATHS
@@ -22,6 +23,10 @@ from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessa
 UNVERIFIED_REFERENCES = "The model's source references could not be verified at this commit."
 NO_VERIFIED_ANSWER = "I could not verify an answer from evidence at this commit."
 UNSUPPORTED_QUANTITATIVE_ANSWER = "The cited evidence did not verify the requested measurement."
+USE_RECOMMENDATION = re.compile(
+    r"\b(?:recommend\w*|advi[cs]\w*|caution\w*|suitab\w*|appropriate|approve|approval|deployment)\b", re.I,
+)
+SENTENCE = re.compile(r"(?<=[.!?])\s+")
 AUDIENCE_STATEMENT = re.compile(
     r"\b(?:intended users?|target users?|intended audience|target audience)\b"
     r"(?:[^.!?:\n]{0,140}?\b(?:are|is|includes?|consists? of)\s+|[ \t]*:[ \t]*)"
@@ -113,6 +118,13 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools, question: str, *,
     ):
         return ChatAnswer("unverified", "The cited evidence did not verify the requested cohort.")
     if payload["status"] == "answer":
+        if not NUMERIC_QUESTION.search(question) and USE_RECOMMENDATION.search(question):
+            cautions = _document_cautions(citations, tools)
+            if cautions:
+                parts = [_finding_text(ref) for ref in findings]
+                parts.append("The repository documents this caution.\n\n" +
+                             "\n\n".join(source.quote for source in cautions))
+                return ChatAnswer("answer", "\n\n".join(parts), cautions, findings)
         if findings and not NUMERIC_QUESTION.search(question):
             parts = [_finding_text(ref) for ref in findings]
             if citations:
@@ -316,6 +328,26 @@ def _report_answer(question: str, report: AssessmentResult | None, entries: list
 
 def _citation_path(citation: Citation) -> str:
     return unquote(urlsplit(citation.source_url).path.split("/", 5)[-1])
+
+
+def _document_cautions(citations: tuple[Citation, ...], tools: EvidenceTools) -> tuple[Citation, ...]:
+    selected = []
+    for citation in citations:
+        path = _citation_path(citation)
+        document = tools.catalog.cached_document(path)
+        quoted = [citation] if USE_CAUTION.search(citation.quote) else []
+        line = re.match(r"L(\d+)", urlsplit(citation.source_url).fragment)
+        if document is not None and line:
+            first = int(line[1])
+            raw = document.text.split("\n")[first - 1:first + citation.quote.count("\n")]
+            for offset, text in enumerate(raw):
+                for sentence in SENTENCE.split(text.strip()):
+                    if (len(sentence) <= 800 and USE_CAUTION.search(sentence)
+                            and (citation.quote in sentence or sentence in citation.quote)):
+                        quoted.append(Citation(tools.snapshot.file_url(path, line=first + offset),
+                                               sentence, citation.kind))
+        selected.extend(quoted[-1:])
+    return tuple(dict.fromkeys(selected))
 
 
 def _states_audience(text: str) -> bool:

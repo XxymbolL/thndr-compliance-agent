@@ -60,6 +60,8 @@ REFERENCE_MARKER = re.compile(
 )
 USE_CAUTION = re.compile(
     r"\b(?:recommend(?:s|ed)? against|caution(?:s|ed)? against|advise(?:s|d)? against|"
+    r"(?:do|does) not (?:recommend|advise)|"
+    r"(?:never|do not|should not|must not) (?:be )?us(?:e|ed)|"
     r"not (?:recommended|appropriate|suitable|intended) (?:for|to))\b", re.I,
 )
 STOP = frozenset("""

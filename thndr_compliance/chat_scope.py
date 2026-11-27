@@ -5,9 +5,9 @@ from urllib.parse import unquote, urlsplit
 
 from thndr_compliance.github import COMMIT_SHA, GitHubClient, GitHubError, RepositorySnapshot
 
-GITHUB_LINK = re.compile(r"https://github\.com/[^\s<>`]+", re.I)
+GITHUB_LINK = re.compile(r"(?<![\w.-])(?:https?://)?github\.com/[^\s<>`]+", re.I)
 REPO_SLUG = re.compile(r"(?<![\w./-])([a-z\d][a-z\d-]{0,38}/[\w.-]{1,100})(?![\w/-])", re.I | re.ASCII)
-NON_REPO_SLUGS = {"and/or", "yes/no", "pass/fail", "fail/unknown", "mit/apache"}
+NON_REPO_SLUGS = {"and/or", "yes/no", "pass/fail", "fail/unknown", "mit/apache", "input/output", "true/false"}
 REVISION = re.compile(
     r"\b(?:(?P<kind>release|tag|branch|commit|sha|cabang)\s*[:=]?\s+`?(?P<label>[\w][\w./-]{0,149})"
     r"|(?:at|on|in|pada)\s+`?(?P<version>v\d+(?:\.\d+)+(?:[-\w.]*)?))", re.I,
@@ -24,10 +24,15 @@ NON_REFERENCE = frozenset((
 ))
 
 
+def _github_parts(link: str) -> list[str]:
+    url = urlsplit(link if "://" in link else f"//{link}")
+    return unquote(url.path).strip("/").split("/")
+
+
 def _repository_mismatch(question: str, snapshot: RepositorySnapshot) -> str | None:
     named = []
     for link in GITHUB_LINK.finditer(question):
-        parts = unquote(urlsplit(link.group().rstrip(".,!;?)]")).path).strip("/").split("/")
+        parts = _github_parts(link.group().rstrip(".,!;?)]"))
         if len(parts) >= 2:
             named.append("/".join(parts[:2]).removesuffix(".git"))
     question = GITHUB_LINK.sub("", question)
@@ -35,16 +40,21 @@ def _repository_mismatch(question: str, snapshot: RepositorySnapshot) -> str | N
     question = REVISION.sub("", question)
     for match in REPO_SLUG.finditer(question):
         name = match[1].rstrip(".")
-        if name.casefold() not in NON_REPO_SLUGS and not name.lower().endswith((".md", ".rst", ".txt", ".py", ".json")):
+        if (name.casefold() not in NON_REPO_SLUGS and not re.fullmatch(r"\d+/\d+", name)
+                and not name.lower().endswith((".md", ".rst", ".txt", ".py", ".json"))):
             named.append(name.removesuffix(".git"))
     active = snapshot.repository.full_name
     for name in named:
         if name.casefold() != active.casefold():
+            checks = []
+            if re.search(r"\b(?:licen[cs]\w*|spdx|lisensi)\b", question, re.I):
+                checks.append("its SPDX license")
+            if re.search(r"\b(?:security|vulnerabilit\w*|keamanan)\b", question, re.I):
+                checks.append("its vulnerability reporting policy")
+            next_step = f" Before signing off, verify {' and '.join(checks)} in that assessment." if checks else ""
             return (
                 f"This report assesses {active} at commit {snapshot.commit_sha}. "
-                f"Run a separate assessment for {name} at its own commit. "
-                "Before signing off, verify its SPDX license and vulnerability reporting policy "
-                "for the controls you intend to clear."
+                f"Run a separate assessment for {name} at its own commit.{next_step}"
             )
     return None
 
@@ -54,8 +64,7 @@ def revision_mismatch(question: str, github: GitHubClient, snapshot: RepositoryS
         return mismatch
     references: list[tuple[str, str]] = []
     for link in GITHUB_LINK.finditer(question):
-        url = urlsplit(link.group().rstrip(".,!;?)]"))
-        parts = unquote(url.path).strip("/").split("/")
+        parts = _github_parts(link.group().rstrip(".,!;?)]"))
         if len(parts) < 4 or parts[2] not in ("blob", "tree", "commit", "releases"):
             continue
         if parts[2:4] == ["releases", "tag"] and len(parts) > 4:

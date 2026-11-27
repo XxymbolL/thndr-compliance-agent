@@ -19,15 +19,16 @@ DOCUMENTATION_CRITERION = "The repository contains a README with non-whitespace 
 LICENSING_CRITERION = "The repository uses MIT or Apache 2.0."
 SECURITY_CRITERION = "The repository contains a security reporting policy."
 APPROVED_LICENSES = {"MIT", "Apache-2.0"}
-REPORTING_ACTION = re.compile(r"\b(?:report|submit|disclose|contact|e-?mail|send|file)\b", re.I)
+REPORTING_ACTION = re.compile(r"\b(?:report(?:ed)?|submit(?:ted)?|disclose|contact|e-?mail|send|file)\b", re.I)
 SECURITY_CONTEXT = re.compile(r"\b(?:vulnerabilit\w*|security (?:issue|advisory|advisories|bug|team)|disclosure)\b", re.I)
 REPORTING_CHANNEL = re.compile(
-    r"\bGitHub Security Advisor(?:y|ies)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I,
+    r"\bGitHub(?:['’]s)? (?:Security Advisor(?:y|ies)|private vulnerability reporting)\b"
+    r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I,
 )
 REPORTING_LINK = re.compile(r"\b(?:at|to|via|through|using|use)\s+[^.;\n]{0,90}?https://[^\s<>]+", re.I)
 PROHIBITION = re.compile(r"\b(?:do not|don['’]t|never|avoid|must not|should not)\b", re.I)
 RETIRED_CHANNEL = re.compile(
-    r"\b(?:discontinued|retired|formerly|previously|no longer (?:monitored|accept\w*|available)|"
+    r"\b(?:discontinued|retired|formerly|previously|no longer (?:monitor\w*|accept\w*|available)|"
     r"(?:reporting|channel|form|mailbox)\b[^.!?;]{0,50}\b(?:closed|disabled|inactive|unavailable))\b", re.I,
 )
 PROSE_CLAUSE = re.compile(r"(?<=[.!?])\s+|;\s*")

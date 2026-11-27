@@ -172,8 +172,10 @@ def test_missing_license_and_policy_are_failed_controls():
         ("Vulnerability reporting has been discontinued; see https://example.org/archive for historical records.", "UNKNOWN", ""),
         ("Email the appropriate team to report security vulnerabilities.", "UNKNOWN", ""),
         ("Report vulnerabilities at https://example.org/report. This reporting channel is now closed.", "UNKNOWN", ""),
+        ("Report vulnerabilities to security@example.org.\nWe no longer monitor that address.", "UNKNOWN", ""),
         ("We publish security advisories at https://example.org/blog.", "UNKNOWN", ""),
         ("Submit vulnerability reports through [our form](https://example.org/report).", "PASS", "#L1"),
+        ("Security vulnerabilities can be reported using GitHub's private vulnerability reporting.", "PASS", "#L1"),
         (" \n", "FAIL", ""),
     ],
 )

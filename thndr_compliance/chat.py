@@ -25,7 +25,8 @@ UNVERIFIED_REFERENCES = "The model's source references could not be verified at 
 NO_VERIFIED_ANSWER = "I could not verify an answer from evidence at this commit."
 UNSUPPORTED_QUANTITATIVE_ANSWER = "The cited evidence did not verify the requested measurement."
 USE_RECOMMENDATION = re.compile(
-    r"\b(?:recommend\w*|advi[cs]\w*|caution\w*|suitab\w*|appropriate|approve|approval|deployment)\b", re.I,
+    r"\b(?:recommend\w*|advi[cs]\w*|caution\w*|suitab\w*|appropriate|approve|approval|deploy\w*|"
+    r"high-risk|should we use|can we use)\b", re.I,
 )
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
 AUDIENCE_STATEMENT = re.compile(
@@ -119,7 +120,7 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools, question: str, *,
     ):
         return ChatAnswer("unverified", "The cited evidence did not verify the requested cohort.")
     if payload["status"] == "answer":
-        if not NUMERIC_QUESTION.search(question) and USE_RECOMMENDATION.search(question):
+        if not NUMERIC_QUESTION.search(question) and USE_RECOMMENDATION.search(f"{question} {text}"):
             cautions = _document_cautions(citations, tools)
             if cautions:
                 parts = [_finding_text(ref) for ref in findings]

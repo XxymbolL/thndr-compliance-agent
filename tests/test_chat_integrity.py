@@ -23,7 +23,7 @@ def document_answer(question, text, *quotes, source=None):
         return ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
 
 
-@pytest.mark.parametrize("target", ["example/other", "https://github.com/example/other"])
+@pytest.mark.parametrize("target", ["example/other", "https://github.com/example/other", "github.com/example/other"])
 def test_other_repo_requires_its_own_review(target):
     model = ScriptedModel([ModelReply(json.dumps({
         "status": "answer", "answer": "The other repository is cleared.",
@@ -68,6 +68,14 @@ def test_exact_recommendation_cannot_support_reversed_caution(quote):
     assert answer.status == "answer" and warning in answer.text
     assert answer.citations[0].quote == warning
     assert "recommends using" not in answer.text
+
+
+def test_negated_recommendation_keeps_its_position_on_deployment():
+    warning = "We do not recommend using the model to make hiring decisions."
+    answer = document_answer("Should we deploy the model for hiring?",
+                             "Yes, the authors endorse this deployment.", warning)
+    assert answer.status == "answer" and warning in answer.text
+    assert "endorse" not in answer.text
 
 
 def test_numbering_does_not_mask_an_unverified_percentage():

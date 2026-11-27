@@ -25,10 +25,15 @@ REPORTING_CHANNEL = re.compile(
     r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I,
 )
 REPORTING_LINK = re.compile(r"\b(?:at|to|via|through|using|use)\s+[^.;\n]{0,90}?https://[^\s<>]+", re.I)
+SUBMISSION_DESTINATION = re.compile(
+    r"\b(?:form|portal|intake|hackerone|bugcrowd)\b|/(?:reports?|submit|security/advisories/new)(?:[/?#)\]>]|$)", re.I,
+)
 PROHIBITION = re.compile(r"\b(?:do not|don['’]t|never|avoid|must not|should not)\b", re.I)
 RETIRED_CHANNEL = re.compile(
     r"\b(?:discontinued|retired|formerly|previously|no longer (?:monitor\w*|accept\w*|available)|"
-    r"(?:reporting|channel|form|mailbox)\b[^.!?;]{0,50}\b(?:closed|disabled|inactive|unavailable))\b", re.I,
+    r"(?:reporting|channel|form|mailbox)\b[^.!?;]{0,50}\b(?:closed|disabled|inactive|unavailable|paused|suspended)|"
+    r"(?:not (?:currently )?(?:being )?(?:accepted|accepting)|do not accept|aren['’]t (?:being )?accepted)"
+    r")\b", re.I,
 )
 PROSE_CLAUSE = re.compile(r"(?<=[.!?])\s+|;\s*")
 SECTION_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
@@ -152,9 +157,10 @@ def _reporting_instruction(text: str, next_line: str) -> str | None:
         if not action:
             continue
         after_action = clause[action.end():]
-        if not (REPORTING_CHANNEL.search(after_action) or REPORTING_LINK.search(after_action)):
+        link = REPORTING_LINK.search(after_action)
+        if not REPORTING_CHANNEL.search(after_action) and not (link and SUBMISSION_DESTINATION.search(link[0])):
             continue
-        following = clauses[index + 1] if index + 1 < len(clauses) else next_line
+        following = " ".join([*clauses[index + 1:], next_line])
         if not RETIRED_CHANNEL.search(following):
             return clause
     return None
@@ -170,9 +176,10 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             retest="Re-run the assessment at the commit that adds the policy.",
         )
     lines = evidence.text.split("\n")
+    nonempty = [(number, line) for number, line in enumerate(lines, start=1) if line.strip()]
     reporting_heading = None
     fence = ""
-    for number, line in enumerate(lines, start=1):
+    for index, (number, line) in enumerate(nonempty):
         text = line.strip()
         marker = text[:3]
         if marker in ("```", "~~~") and (not fence or marker == fence):
@@ -185,7 +192,7 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             title = heading[1]
             reporting_heading = number if SECURITY_CONTEXT.search(title) and not PROHIBITION.search(title) else None
             continue
-        next_line = lines[number].strip() if number < len(lines) else ""
+        next_line = nonempty[index + 1][1].strip() if index + 1 < len(nonempty) else ""
         if (instruction := _reporting_instruction(text, next_line)) is None:
             continue
         explicit_context = SECURITY_CONTEXT.search(instruction)

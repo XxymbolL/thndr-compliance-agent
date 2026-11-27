@@ -8,8 +8,8 @@ from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 from thndr_compliance.agent import (
-    TOOLS, ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, ToolLoopBudget, parse_model_json,
-    run_tool_loop, verify_claims,
+    TOOLS, ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, ToolBudgetExceeded,
+    ToolLoopBudget, parse_model_json, run_tool_loop, verify_claims,
 )
 from thndr_compliance.assessment import Citation
 from thndr_compliance.chat_scope import snapshot_mismatch
@@ -299,12 +299,25 @@ def ask(
         return ChatAnswer("unverified", str(error))
 
 
+def _quoted_fallback(model: ModelClient, tools: EvidenceTools, question: str) -> ChatAnswer | None:
+    if tools.has_shared_evidence and QUOTE_FALLBACK.search(question):
+        answer = _verified_answer(model, _Draft(incomplete=True), tools, question)
+        if answer.status == "answer":
+            return answer
+    return None
+
+
 def _ask_model(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, question: str,
     on_activity: Callable[[ActivityEvent], None] | None,
 ) -> ChatAnswer:
     budget = ToolLoopBudget(replies=5)
-    reply = run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget)
+    try:
+        reply = run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget)
+    except ToolBudgetExceeded:
+        if answer := _quoted_fallback(model, tools, question):
+            return answer
+        raise
     draft = _parse_draft(parse_model_json(reply), tools, question)
     needs_repair = draft is None or (
         isinstance(draft, _Draft) and not draft.parts and tools.has_shared_evidence
@@ -326,9 +339,7 @@ def _ask_model(
         return draft
     if draft is not None:
         return _verified_answer(model, draft, tools, question)
-    if tools.has_shared_evidence and QUOTE_FALLBACK.search(question):
-        answer = _verified_answer(model, _Draft(incomplete=True), tools, question)
-        if answer.status == "answer":
-            return answer
+    if answer := _quoted_fallback(model, tools, question):
+        return answer
     limit = " The model-round limit was reached." if not budget.replies else ""
     return ChatAnswer("unverified", INVALID_REPLY + limit)

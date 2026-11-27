@@ -426,6 +426,10 @@ def _check_deadline(deadline: float | None) -> None:
                            "For longer reviews, increase ASSESSMENT_TIMEOUT_SECONDS.")
 
 
+class ToolBudgetExceeded(GatewayError):
+    """The model exhausted its tool or response budget."""
+
+
 @dataclass
 class ToolLoopBudget:
     replies: int
@@ -463,7 +467,7 @@ def run_tool_loop(
                 for event in tools.activity[activity_start:]:
                     on_activity(event)
     limit = "model-round" if not budget.replies else "tool-call"
-    raise GatewayError(f"The model reached its {limit} limit before returning an answer.")
+    raise ToolBudgetExceeded(f"The model reached its {limit} limit before returning an answer.")
 
 
 def parse_model_json(text: str) -> dict | None:

@@ -448,3 +448,21 @@ def test_requested_fallback_displays_the_whole_qualifying_statement():
 
     assert passage in answer.text
     assert [source.quote for source in answer.citations] == [passage]
+
+
+def test_quote_fallback_can_use_shared_evidence_when_tool_rounds_run_out():
+    quote = "The model may hallucinate and include words that were never spoken."
+    question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        *([call("list_candidate_documents")] * 4),
+        approvals(True),
+    ])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        answer = ask(model, tools, question)
+
+    assert answer.status == "answer"
+    assert quote in answer.text and "could not be verified" in answer.text
+    assert len(tools.activity) == 4
+    assert len(model.requests) == 6 and not model.requests[-1][1]

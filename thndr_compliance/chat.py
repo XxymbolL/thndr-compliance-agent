@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 from thndr_compliance.agent import (
@@ -124,7 +124,13 @@ def _answer_part(value: object, tools: EvidenceTools) -> _AnswerPart | None:
         key = reference.get("evidence_id")
         if not isinstance(key, str):
             return None
-        if "quote" not in reference and (finding := tools.finding_reference(key)) is not None:
+        if (finding := tools.finding_reference(key)) is not None:
+            quote = reference.get("quote")
+            canonical = (finding.explanation, finding.remediation, finding.retest, *finding.missing_paths)
+            if quote is not None and not (
+                isinstance(quote, str) and quote.strip() and any(field and quote in field for field in canonical)
+            ):
+                return None
             findings.append(finding)
         elif (citation := tools.citation(reference)) is not None:
             citations.append(citation)
@@ -302,7 +308,8 @@ def _ask_model(
     draft = _parse_draft(parse_model_json(reply), tools, question)
     needs_repair = draft is None or (
         isinstance(draft, _Draft) and not draft.parts and tools.has_shared_evidence
-        and (not draft.findings or bool(draft.unanswered and QUOTE_FALLBACK.search(question)))
+        and (draft.incomplete or not draft.findings
+             or bool(draft.unanswered and QUOTE_FALLBACK.search(question)))
     )
     if needs_repair and budget.replies:
         messages.pop()  # Keep the tool evidence in the correction request.
@@ -310,6 +317,8 @@ def _ask_model(
         corrected = model.complete(messages, tools=TOOLS)
         if not corrected.tool_calls:
             revised = _parse_draft(parse_model_json(corrected.content), tools, question)
+            if isinstance(draft, _Draft) and isinstance(revised, _Draft):
+                revised = replace(revised, findings=tuple(dict.fromkeys((*draft.findings, *revised.findings))))
             if revised is not None:
                 draft = revised
 

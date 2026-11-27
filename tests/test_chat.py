@@ -314,7 +314,7 @@ def test_mixed_follow_up_displays_supported_prose_and_canonical_finding():
     from thndr_compliance.chat import ChatTurn
 
     report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
-    reference = {"evidence_id": "finding:0"}
+    reference = {"evidence_id": "finding:0", "quote": report.controls[0][2].remediation}
     supported = "This finding does not establish whether known vulnerabilities exist."
     invented = "It establishes that at least one vulnerability is unpatched."
     model = ScriptedModel([

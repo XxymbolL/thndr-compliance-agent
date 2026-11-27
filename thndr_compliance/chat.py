@@ -59,13 +59,15 @@ containing its value, units, measured metric, and requested subgroup. Use the sa
 question when the source supports them. The app will render the verified quote and the
 numeric evidence limit. Choose the shortest quote that retains qualifiers such as "may". Use
 unverified when you cannot support any requested part. Never infer repository-wide absence from
-ranked search. Follow any language preference stated by the user. Keep source quotes verbatim.
+ranked search. Follow any language preference stated by the user. For qualitative requests, leave
+incidental figures out of the answer. Simple list numbering is fine. Keep source quotes verbatim.
 Return one JSON object with status (answer, partial, unverified, or out_of_scope), answer, and citations.
 For status answer, cite each material claim with the appropriate ID. For a finding or a saved quote,
 copy only its evidence_id into a citation object. The top-level ID refers to the finding. For source
-quotes, use the corresponding nested ID, including one per kind if both were requested. For a searched
-or read document, copy its evidence_id and an exact short quote without adding formatting. Use IDs only
-in the citations array. Name documents by title or filename in the answer and keep the answer concise."""
+quotes, use the corresponding nested ID, including one per kind if both were requested.
+Every citation to a file or search result needs both the evidence_id and a short exact quote copied
+from that tool result. For example: {"evidence_id":"file:README.md","quote":"Exact sentence from the file."}
+Use IDs only in the citations array. Name documents by title or filename in the answer and keep it concise."""
 
 
 @dataclass(frozen=True)
@@ -441,6 +443,9 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
         "user", f"{repair_reason} Return exactly one JSON object with status, answer, and citations for the question. "
         "Use only the evidence IDs and quotes already provided in this turn. For a finding or a saved quote, "
         "cite its own evidence_id alone. Use a nested ID for a saved quote. "
+        "For every file or search result, copy both its evidence_id and a short verbatim quote into its citation object. "
+        "For a qualitative question, keep the supported facts and omit incidental figures from the answer. "
+        "Use the user's requested language when specified. "
         "Do not request tools. Return unverified if the available evidence is insufficient."
         + (" Use status partial with a verbatim source if only the qualitative part can be verified."
            if numeric_fallback else ""),

@@ -101,6 +101,8 @@ def test_provenance_question_uses_the_same_evidence_workflow_across_languages(qu
     quote = "The model was trained on audio and matching transcripts collected from the internet."
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({"status": "answer", "answer": text,
+                               "citations": [{"evidence_id": "file:model-card.md"}]})),
         ModelReply(json.dumps({"status": "answer", "answer": text, "citations": [
             {"evidence_id": "file:model-card.md", "quote": quote},
         ]})),
@@ -108,6 +110,9 @@ def test_provenance_question_uses_the_same_evidence_workflow_across_languages(qu
     with repo_transport(extra_documents={"model-card.md": CARD}) as transport:
         answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=reviewer_report())
     assert answer.status == "answer" and answer.text == text
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
+    assert "For every file or search result, copy both its evidence_id and a short verbatim quote" in (
+        model.requests[-1][0][-1].content
+    )
     assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=7)
     assert answer.citations[0].quote == quote

@@ -73,6 +73,8 @@ When the agent's proposed status conflicts with an objective check, the finding 
 
 Open **Chat** from the sidebar and ask “What does the Whisper model card say about hallucinations?” Open **Tool activity** for retrieval steps and **Sources** for verbatim excerpts. Questions such as “Why did Security fail?”, “What SPDX license did the report find?”, and “List all five statuses” can use the saved assessment without a model request. **Assessment findings** shows the published status, explanation, and checked paths where applicable.
 
+For an audit handoff, ask for a five-line ledger or a Security ticket with Evidence, Change, Acceptance check, and Retest revision. Chat ties the result to the selected repository and commit. A deployment approval, rights to training recordings, or consent for a specific recording requires its own evidence. The five-control report records what the repository documents.
+
 For questions that need more evidence, the model can retrieve files at the same commit. Chat checks a quoted value against the requested metric and scope before showing a number. If only a relevant qualitative statement can be verified, chat quotes that statement and identifies the missing measurement. One correction can reuse the evidence from a turn when the response format, references, or supported partial answer need repair. Select an entry in **Questions** to jump to that exchange. **New chat** clears the conversation and keeps the assessment available.
 
 ## Controls
@@ -83,9 +85,11 @@ For questions that need more evidence, the model can retrieve files at the same 
 | Licensing | GitHub identifies the repository license as MIT or Apache 2.0. |
 | Model Documentation | The repository includes an identifiable model card with substantive model information. |
 | AI Transparency | In-repo documentation describes intended use and at least one concrete limitation. |
-| Security | The repository includes a security reporting policy at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md`. |
+| Security | The first existing policy at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md` documents a concrete vulnerability reporting route. |
 
 A control is **PASS** when evidence satisfies the requirement. It is **FAIL** when the completed applicable checks establish a gap. It is **UNKNOWN** when missing access, incomplete coverage, or an unverified judgment prevents a decision. Objective controls can still run during an LLM outage.
+
+The Security check evaluates the policy text at the assessed commit. A concrete route can be a reporting email address, a linked submission form, or GitHub private vulnerability reporting. Mailbox delivery and form operation require independent checks.
 
 ### Model Documentation
 
@@ -165,6 +169,12 @@ Two fresh Streamlit test sessions used `sensenova-flash-lite-unrestricted` throu
 | --- | --- | --- | --- |
 | `openai/whisper` | `86098128c0b4f24f0e2aa2994de830614b474227` | 4 PASS, 1 FAIL | All 10 reviewer questions and 5 follow-up checks met expectations, including the control count, revision verification, and a request for Spanish-specific evidence. |
 | `openai/tiktoken` | `79dc2c0533685b893616c78160b5d9e40876e724` | 2 PASS, 3 FAIL | All three questions received answers grounded in the saved report, covering licensing, model documentation coverage, and the combined Licensing and Security findings. |
+
+### Audit chat verification
+
+The suite passed 268 tests on Python 3.11. All 15 new controlled audit scenarios and all 28 earlier replay cases passed. The regression tests cover repository scope, negated cautions, closed or unspecified reporting routes, qualitative answers, audit format, and plain-text table cells.
+
+At the same Whisper commit, all ten new live audit questions met expectations using `sensenova-flash-lite-unrestricted` through Jerouter. Seven distinct excerpts matched their pinned line ranges through GitHub REST. The first live assessment returned one `UNKNOWN` when a Model Documentation citation failed validation. The final run returned four `PASS`, one `FAIL` for Security, and zero `UNKNOWN`. Chrome verified table rendering and the pinned source link using a controlled fixture.
 
 ### Historical OmniRoute runs
 

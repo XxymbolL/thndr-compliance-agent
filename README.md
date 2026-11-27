@@ -15,7 +15,7 @@ python -m pip install -e '.[dev]'
 test -f .env || cp .env.example .env
 ```
 
-To reproduce the latest live Whisper verification, use the Jerouter setup below in the ignored local `.env` and replace the placeholder with your Jerouter API key.
+The template selects the Jerouter endpoint and model used in the live Whisper verification. Set `API_KEY` in the ignored local `.env` to your Jerouter API key.
 
 ```dotenv
 LLM_PROVIDER=openai

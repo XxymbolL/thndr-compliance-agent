@@ -466,3 +466,19 @@ def test_quote_fallback_can_use_shared_evidence_when_tool_rounds_run_out():
     assert quote in answer.text and "could not be verified" in answer.text
     assert len(tools.activity) == 4
     assert len(model.requests) == 6 and not model.requests[-1][1]
+
+
+def test_saved_documentation_status_does_not_answer_an_unverified_guarantee():
+    from thndr_compliance.assessment import Finding
+
+    report = AssessmentResult(SNAPSHOT, (
+        ("Model Documentation", "Describes the model", Finding("PASS", "The model card describes the model.")),
+    ), ())
+    model = ScriptedModel([ModelReply('{"status":"answer","findings":["finding:0"]}')])
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "Does the model card guarantee 99% accuracy?", report=report)
+
+    assert "I could not verify the requested guarantee at this commit." in answer.text
+    assert answer.findings[0].status == "PASS"
+    assert "99%" not in answer.text

@@ -254,6 +254,11 @@ def _verified_answer(model: ModelClient, draft: _Draft, tools: EvidenceTools, qu
         break
     notes = list(dict.fromkeys(part.text for part in accepted))
     notes.extend(f"I could not verify {topic} at this commit." for topic in draft.unanswered)
+    if not accepted and not draft.unanswered:
+        if GUARANTEE.search(question):
+            notes.append("I could not verify the requested guarantee at this commit.")
+        elif MEASUREMENT.search(question) or METRIC_VALUE.search(question):
+            notes.append("I could not verify the requested measurement at this commit.")
     if failure:
         notes.append(failure)
     elif incomplete and accepted and not draft.unanswered:

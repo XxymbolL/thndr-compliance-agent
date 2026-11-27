@@ -24,6 +24,7 @@ from thndr_compliance.llm import GatewayError, Message, ModelClient, PromptMessa
 UNVERIFIED_REFERENCES = "The model's source references could not be verified at this commit."
 NO_VERIFIED_ANSWER = "I could not verify an answer from evidence at this commit."
 UNSUPPORTED_QUANTITATIVE_ANSWER = "The cited evidence did not verify the requested measurement."
+UNSUPPORTED_INCIDENTAL_QUANTITY = "The cited evidence did not verify the figures included in the answer."
 USE_RECOMMENDATION = re.compile(
     r"\b(?:recommend\w*|advi[cs]\w*|caution\w*|suitab\w*|appropriate|approve|approval|deploy\w*|"
     r"high-risk|should we use|can we use)\b", re.I,
@@ -117,24 +118,25 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools, question: str, *,
     citations = tuple(value for value in verified if isinstance(value, Citation))
     findings = tuple(value for value in verified if isinstance(value, FindingReference))
     text = payload.get("answer", "")
+    numeric_question = NUMERIC_QUESTION.search(question) is not None
     if (scope := transparency_scope(question)) and (
         not citations or not all(covers_scope(citation, scope) for citation in citations)
     ):
         return ChatAnswer("unverified", "The cited evidence did not verify the requested cohort.")
     if payload["status"] == "answer":
-        if not NUMERIC_QUESTION.search(question) and USE_RECOMMENDATION.search(f"{question} {text}"):
+        if not numeric_question and USE_RECOMMENDATION.search(f"{question} {text}"):
             cautions = _document_cautions(citations, tools)
             if cautions:
                 parts = [_finding_text(ref) for ref in findings]
                 parts.append("The repository documents this caution.\n\n" +
                              "\n\n".join(source.quote for source in cautions))
                 return ChatAnswer("answer", "\n\n".join(parts), cautions, findings)
-        if findings and not NUMERIC_QUESTION.search(question):
+        if findings and not numeric_question:
             parts = [_finding_text(ref) for ref in findings]
             if citations:
                 parts.append("Repository excerpts\n" + "\n\n".join(source.quote for source in citations))
             return ChatAnswer("answer", "\n\n".join(parts), citations, findings)
-        if not has_quantity(text) and not NUMERIC_QUESTION.search(question):
+        if not has_quantity(text) and not numeric_question:
             return ChatAnswer("answer", text.strip()[:1600], citations)
         if numeric := numeric_sources(question, text, citations):
             parts = [source.quote for source in numeric] + [_finding_text(ref) for ref in findings]
@@ -145,7 +147,8 @@ def _chat_answer(payload: dict | None, tools: EvidenceTools, question: str, *,
         quotes = "\n\n".join(source.quote for source in qualitative)
         return ChatAnswer("answer", "I could not verify a numeric value for the requested metric at this commit. "
                           f"The available evidence states:\n\n{quotes}", qualitative)
-    return ChatAnswer("unverified", UNSUPPORTED_QUANTITATIVE_ANSWER)
+    reason = UNSUPPORTED_QUANTITATIVE_ANSWER if numeric_question else UNSUPPORTED_INCIDENTAL_QUANTITY
+    return ChatAnswer("unverified", reason)
 
 
 def _finding_text(reference: FindingReference) -> str:
@@ -426,6 +429,9 @@ def _ask_model(model: ModelClient, tools: EvidenceTools, question: str, context:
     if answer is not None and answer.status == "unverified" and tools.has_chat_references():
         if answer.text == UNVERIFIED_REFERENCES:
             repair_reason = UNVERIFIED_REFERENCES
+        elif answer.text == UNSUPPORTED_INCIDENTAL_QUANTITY:
+            repair_reason = ("Remove the unsupported figures and answer the qualitative question "
+                             "using verified citations from this turn.")
         elif answer.text == NO_VERIFIED_ANSWER and numeric_fallback:
             repair_reason = ("Check whether the evidence supports any requested part. If the number is "
                              "unverified, use status partial and cite the source for the supported part.")

@@ -116,3 +116,21 @@ def test_provenance_question_uses_the_same_evidence_workflow_across_languages(qu
     )
     assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=7)
     assert answer.citations[0].quote == quote
+
+
+def test_chat_recovers_from_an_incidental_unverified_quantity_in_a_qualitative_answer():
+    quote = "The model was trained on audio and matching transcripts collected from the internet."
+    citations = [{"evidence_id": "file:model-card.md", "quote": quote}]
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps({"status": "answer", "answer": "The training set has 5,000 internet recordings.",
+                               "citations": citations})),
+        ModelReply(json.dumps({"status": "answer", "answer": quote, "citations": citations})),
+    ])
+    with repo_transport(extra_documents={"model-card.md": CARD}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "Where did the training data come from?")
+    assert answer.status == "answer" and answer.text == quote
+    assert len(model.requests) == 3
+    assert "Remove the unsupported figures" in model.requests[-1][0][-1].content
+    assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=7)

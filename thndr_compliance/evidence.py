@@ -23,7 +23,11 @@ UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".
 DOCUMENTATION_DIRECTORIES = {"doc", "docs", "documentation"}
 EXTENSIONLESS_DOC = re.compile(r"(?:readme|limitations?|intended[-_ ]?use|usage|documentation)", re.I)
 MODEL_CARD = re.compile(r"(?:^|[-_ .])model[-_ .]?cards?(?=$|[-_ .])", re.IGNORECASE)
-MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
+MARKDOWN_LINK = re.compile(
+    r"(?:(?<!!)\[[^\]\n]*\]\(\s*|^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*)"
+    r"(?:<([^>\n]+)>|([^\s)]+))",
+    re.MULTILINE,
+)
 ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
 SETEXT_HEADING = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 TABLE_DIVIDER = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")

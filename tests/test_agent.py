@@ -62,6 +62,7 @@ def test_new_turn_resets_citable_sources_and_preserves_pinned_cache():
     ("examples/intended-use.ipynb", False, False, False),
     ("docs/demo.ipynb", False, False, False),
     ("examples/demo.ipynb", True, False, False),
+    ("examples/demo.ipynb", "reference", False, False),
     ("examples/limitations.pdf", False, False, False),
     ("examples/demo.ipynb", False, True, False),
 ])
@@ -81,7 +82,11 @@ def test_assessment_scopes_notebooks_before_publishing_absence(path, linked, tru
             "model_documentation": {"status": "FAIL"}, "ai_transparency": {"status": "FAIL"},
         })])
 
-    guide = f"See [the notebook](../{path})." if linked else "Install the package."
+    guide = "Install the package."
+    if linked == "reference":
+        guide = f"See [the notebook][demo].\n\n[demo]: ../{path}"
+    elif linked:
+        guide = f"See [the notebook](../{path})."
     with repo_transport(objective=True, truncated=truncated, documents={
         "README.md": "A parser library.", "docs/usage.md": guide, path: "unsupported",
     }) as transport, AgentRuntime(FunctionModel(reply)) as model:
@@ -93,6 +98,7 @@ def test_assessment_scopes_notebooks_before_publishing_absence(path, linked, tru
     )
     if complete:
         assert ("Outside document review scope", (path,)) in result.coverage.sections()
+        assert not result.coverage.covers_all_documents
 
 
 def test_assessment_publishes_five_controls_with_verified_document_evidence():

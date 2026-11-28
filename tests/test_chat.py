@@ -408,20 +408,23 @@ def test_document_path_is_not_interpreted_as_a_repository_switch():
 def test_qualitative_quote_survives_rejection_of_a_broader_absence_claim():
     quote = "Predictions may include words that were never spoken, a behavior known as hallucination."
     question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
+    unsupported = "No exact Spanish hallucination rate is published anywhere in this repository."
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
         ModelReply(json.dumps({
             "status": "answer",
-            "parts": [{"text": "No Spanish rate is documented anywhere in the repository. " + quote,
+            "parts": [{"text": f"{unsupported} {quote}",
                        "citations": [{"evidence_id": "file:model-card.md", "quote": quote}]}],
             "unanswered": ["Spanish hallucination rate"],
         })),
-        approvals(False, True),
+        approvals(True, True),
     ])
     with repo_transport(extra_documents={"model-card.md": f"# Model card\n{quote}"}) as transport:
         answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
 
-    assert "No Spanish rate is documented anywhere" not in answer.text
+    assert unsupported not in answer.text
+    checks = json.loads(model.requests[-1][0][-1].content)
+    assert len(checks) == 1 and checks[0]["fallback"]
     assert quote in answer.text and "I could not verify Spanish hallucination rate" in answer.text
     assert answer.citations[0].source_url == SNAPSHOT.file_url("model-card.md", line=2)
     assert len(model.requests) == 3
@@ -564,3 +567,29 @@ def test_measurement_footnote_is_resolved_across_sections(note, expected):
         assert answer.citations[0].source_url == SNAPSHOT.file_url(path, line=3) + "-L5"
     else:
         assert not answer.citations and "99%" not in answer.text
+
+
+@pytest.mark.parametrize("has_unanswered_topic", [True, False])
+def test_qualitative_fallback_can_be_verified_without_successful_chat_repair(has_unanswered_topic):
+    quote = "The model may hallucinate and include words that were never spoken."
+    question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
+    topic = "Spanish hallucination rate"
+    draft = {"status": "unverified", "unanswered": [topic] if has_unanswered_topic else []}
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        ModelReply(json.dumps(draft)),
+        approvals(True) if has_unanswered_topic else GatewayError("Temporary model failure during repair."),
+        approvals(True),
+    ])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+
+    assert answer.status == "answer"
+    assert quote in answer.text
+    assert [source.quote for source in answer.citations] == [quote]
+    assert not model.requests[-1][1]
+    if has_unanswered_topic:
+        assert f"I could not verify {topic} at this commit." in answer.text
+        assert len(model.requests) == 3
+    else:
+        assert "Temporary model failure during repair." in answer.text

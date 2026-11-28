@@ -86,7 +86,8 @@ def render_markdown(result: AssessmentResult) -> str:
         for number, citation in enumerate(report_citations(finding), 1):
             lines.extend(["", f"[{citation_label(citation, number)}]({citation.source_url})"])
             if citation.quote:
-                lines.extend(["", *(f"> {_plain(line)}" for line in citation.quote.splitlines())])
+                lines.append("")
+                lines.extend(f"> {_plain(line)}" if line.strip() else ">" for line in citation.quote.splitlines())
         if finding.remediation:
             lines.extend(["", f"**Next step** {_plain(finding.remediation)}"])
         if finding.retest:

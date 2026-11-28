@@ -10,7 +10,7 @@ SHA = "a" * 40
 def test_report_uses_the_same_control_results_and_pinned_citations():
     snapshot = RepositorySnapshot(Repository("example", "research"), "main", SHA)
     first = snapshot.file_url("docs/usage.md", line=5)
-    second = snapshot.file_url("docs/model.md", line=8)
+    second = snapshot.file_url("docs/model.md", line=8) + "-L10"
     report = AssessmentResult(
         snapshot,
         (
@@ -20,7 +20,8 @@ def test_report_uses_the_same_control_results_and_pinned_citations():
             ControlResult("AI Transparency", "Use and limits", Finding(
                 "PASS", "Both are documented.", citations=(
                     Citation(first, "Transcribe audio.", "intended_use"),
-                    Citation(second, "Accuracy falls on [overlapping speech](https://example.invalid).", "limitation"),
+                    Citation(second, "Limits\n\nAccuracy falls on [overlapping speech](https://example.invalid).",
+                             "limitation"),
                 ),
             )),
             ControlResult("Security", "In-repo policy", assess_security(snapshot, None)),
@@ -45,6 +46,7 @@ def test_report_uses_the_same_control_results_and_pinned_citations():
         assert f"**Status** `{finding.status}`" in rendered
     assert f"[Intended use]({first})" in rendered
     assert f"[Limitation]({second})" in rendered
+    assert "\n>\n" in rendered
     assert "Review licensing." in rendered
     assert all(f"`{path}` — Not found" in rendered for path in SECURITY_PATHS)
     assert "Re-run the assessment at the commit that adds the policy." in rendered

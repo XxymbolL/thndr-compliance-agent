@@ -67,6 +67,8 @@ The included report assesses `openai/whisper` at the commit recorded in the repo
 
 ## Tests and architecture
 
+A document-based **FAIL** requires a complete inventory and full review of the in-scope candidates. Coverage lists generic notebooks outside documentation directories as outside scope when the notebook has no model-card or disclosure name and no candidate document links to it. Relevant notebooks and other unsupported document formats still block an absence finding.
+
 ```sh
 python -m pip install -e '.[dev]'
 python -m pytest

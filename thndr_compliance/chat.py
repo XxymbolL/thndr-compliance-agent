@@ -9,11 +9,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 from pydantic_ai import ModelRetry
 
-from thndr_compliance.agent import (
-    ActivityEvent, AssessmentResult, EvidenceID, EvidenceReference, EvidenceTools, FindingReference, framework_tools,
-)
+from thndr_compliance.agent import AssessmentResult
 from thndr_compliance.assessment import Citation
 from thndr_compliance.chat_scope import snapshot_mismatch
+from thndr_compliance.evidence import ActivityEvent
+from thndr_compliance.evidence_tools import EvidenceID, EvidenceReference, EvidenceTools, FindingReference, framework_tools
 from thndr_compliance.runtime import DEFAULT_CHAT_TIMEOUT_SECONDS, AgentRuntime, GatewayError, agent_runtime_from_env
 from thndr_compliance.timing import TurnBudget
 
@@ -120,7 +120,7 @@ def _answer_parts(draft: ChatDraft, tools: EvidenceTools) -> list[_AnswerPart | 
                 if finding := tools.finding_reference(reference.evidence_id):
                     findings.append(finding)
                     continue
-            if citation := tools.citation(reference.model_dump(exclude_none=True)):
+            if citation := tools.citation(reference):
                 citations.append(citation)
         if citations or (findings and not claim.quote):
             text = "\n\n".join(source.quote for source in citations) if claim.quote else claim.text

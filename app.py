@@ -5,8 +5,9 @@ import streamlit as st
 from streamlit.logger import get_logger
 from reportlab.platypus.doctemplate import LayoutError
 
-from thndr_compliance.agent import EvidenceTools, run_assessment
+from thndr_compliance.agent import run_assessment
 from thndr_compliance.chat import ChatTurn, ask
+from thndr_compliance.evidence_tools import EvidenceTools
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
 from thndr_compliance.runtime import (
     DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, GatewayError, agent_runtime_from_env, turn_budget,

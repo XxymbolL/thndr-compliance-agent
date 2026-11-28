@@ -33,6 +33,14 @@ CONTEXT_LIMIT = 3200
 
 
 @dataclass(frozen=True)
+class ActivityEvent:
+    tool: str
+    scope: str
+    outcome: str
+    origin: str = "model"
+
+
+@dataclass(frozen=True)
 class Coverage:
     candidates: tuple[str, ...]
     read: tuple[str, ...]

@@ -6,21 +6,22 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart, Us
 from pydantic_ai.models.function import FunctionModel
 
 from test_evidence import SNAPSHOT, repo_transport
-from thndr_compliance import agent
-from thndr_compliance.agent import EvidenceTools, run_assessment
+from thndr_compliance import evidence_tools
+from thndr_compliance.agent import run_assessment
+from thndr_compliance.evidence_tools import EvidenceReference, EvidenceTools
 from thndr_compliance.github import GitHubClient
 from thndr_compliance.runtime import AgentRuntime
 
 
 @pytest.mark.parametrize("budget", [4_000, 12])
 def test_search_shares_only_citable_long_line_fragments(budget, monkeypatch):
-    monkeypatch.setattr(agent, "EVIDENCE_BUDGET", budget)
+    monkeypatch.setattr(evidence_tools, "EVIDENCE_BUDGET", budget)
     path = "README.md"
     line = "overview " * 210 + "quartznoise causes clipping."
     with repo_transport(documents={path: line}) as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         response = tools.search_documents("quartznoise", 1)
-        citation = tools.citation({"evidence_id": "match:1"})
+        citation = tools.citation(EvidenceReference(evidence_id="match:1"))
         coverage = tools.review_coverage()
 
     if budget == 12:
@@ -36,6 +37,23 @@ def test_search_shares_only_citable_long_line_fragments(budget, monkeypatch):
     assert citation.source_url == SNAPSHOT.file_url(path, line=1)
     assert coverage.partial == (path,)
     assert not coverage.reviewed
+
+
+def test_new_turn_resets_citable_sources_and_preserves_pinned_cache():
+    path = "README.md"
+    with repo_transport(documents={path: "Tool results stay local."}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        tools.read_document(path)
+        reference = EvidenceReference(evidence_id=f"file:{path}", start_line=1, end_line=1)
+        assert tools.citation(reference)
+        cached = tools.catalog.cached_document(path)
+
+        tools.begin_turn()
+        assert tools.citation(reference) is None
+        assert not tools.review_coverage().reviewed
+        assert tools.catalog.cached_document(path) is cached
+        tools.read_document(path)
+        assert tools.citation(reference).quote == cached.text
 
 
 @pytest.mark.parametrize(("path", "linked", "truncated", "complete"), [
@@ -317,8 +335,6 @@ def test_readme_model_card_citations_stay_within_the_section(text, line_range, s
     with repo_transport(documents={"README.md": text}) as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         tools.read_document("README.md")
-        citation = tools.citation({
-            "evidence_id": "file:README.md", "kind": "model_card",
-            "start_line": line_range[0], "end_line": line_range[1],
-        })
+        reference = EvidenceReference(evidence_id="file:README.md", start_line=line_range[0], end_line=line_range[1])
+        citation = tools.citation(reference, kind="model_card")
     assert (citation is not None) == supported

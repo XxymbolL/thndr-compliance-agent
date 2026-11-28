@@ -2,7 +2,7 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
 from test_evidence import SNAPSHOT, repo_transport
-from thndr_compliance.agent import EvidenceTools
+from thndr_compliance.evidence_tools import EvidenceTools
 from thndr_compliance.chat import ask
 from thndr_compliance.github import GitHubClient
 from thndr_compliance.runtime import AgentRuntime

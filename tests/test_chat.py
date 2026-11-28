@@ -298,6 +298,8 @@ def test_chat_recovers_a_qualitative_answer_and_withholds_an_unsupported_measure
      "Accuracy was 99% on a small English-only evaluation."),
     ("What exact percentage of held-out objects were missed?", "The classifier missed 3% of held-out objects.",
      "On the held-out evaluation, 3% of objects were missed."),
+    ("What exact percentage of held-out objects were missed? If unavailable, quote the general limitation.",
+     "The classifier missed 3% of held-out objects.", "On the held-out evaluation, 3% of objects were missed."),
 ])
 def test_numeric_claim_is_rendered_as_the_verified_qualified_passage(question, claim, quote):
     model = ScriptedModel([

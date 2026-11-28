@@ -187,7 +187,8 @@ def _answer_part(value: object, tools: EvidenceTools, question: str) -> _AnswerP
     topic = _question_topic(value.get("topic"), question)
     if MEASUREMENT.search(text) and (match := PERCENTAGE_QUESTION.match(question)):
         rest = question[match.end():].strip()
-        if (topic and topic.casefold() in match[0].casefold()) or (not topic and not rest):
+        single_measurement = not rest or QUOTE_FALLBACK.fullmatch(rest.rstrip(".!?")) is not None
+        if (topic and topic.casefold() in match[0].casefold()) or (not topic and single_measurement):
             topic = match[1].strip()
     return _AnswerPart(text.strip(), tuple(dict.fromkeys(citations)), tuple(dict.fromkeys(findings)), topic)
 

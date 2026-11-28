@@ -926,6 +926,45 @@ def test_source_ranges_keep_inline_markdown_and_reject_unseen_lines(monkeypatch)
         assert f"2: {description}" in result["text"]
         assert tools.citation(reference | {"end_line": 3}) is None
         assert tools.citation(reference | {"start_line": True}) is None
+        assert tools.citation(reference | {"evidence_id": f"excerpt:file:{path}:2:1"}) is None
         assert tools.citation(reference | {"evidence_id": "unknown"}) is None
         tools.begin_turn()
         assert tools.citation(reference) is None
+
+
+def test_fully_reviewed_long_model_card_line_can_be_cited_verbatim():
+    path = "model-card.md"
+    description = "An [encoder-decoder](https://example.org/paper) transcribes interviews."
+    paragraph = description + " Maintainer metadata appears here." * 110
+    excerpt_id = f"excerpt:file:{path}:2:1"
+    model = ScriptedModel([
+        call("read_document", {"path": path}),
+        ModelReply(json.dumps({
+            "model_documentation": {
+                "status": "PASS", "explanation": "The model card describes the model.",
+                "citations": [source_ref(path, 2, kind="model_card") | {"evidence_id": excerpt_id}],
+            },
+            "ai_transparency": {"status": "UNKNOWN", "explanation": "Insufficient evidence.", "citations": []},
+        })),
+        approvals(True),
+        approvals(True),
+    ])
+
+    from thndr_compliance.agent import EvidenceTools, MAX_CITATION_CHARS
+
+    with repo_transport(objective=True, documents={"README.md": "# Project", path: f"# Model Card\n{paragraph}"}) as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        result = run_assessment(github, SNAPSHOT, model, tools=tools)
+        reference = source_ref(path, 2, kind="model_card")
+        assert tools.citation(reference | {"evidence_id": f"excerpt:file:{path}:2:99"}) is None
+        assert tools.citation(reference | {"evidence_id": excerpt_id, "start_line": 1}) is None
+
+    finding = result.controls[2][2]
+    assert path in result.coverage.reviewed
+    assert finding.status == "PASS"
+    assert finding.citations[0].source_url == SNAPSHOT.file_url(path, line=2)
+    assert finding.citations[0].quote.startswith(description)
+    assert len(finding.citations[0].quote) <= MAX_CITATION_CHARS < len(paragraph)
+    assert finding.citations[0].quote in paragraph
+    assert f"[evidence_id {excerpt_id}] {description}" in model.requests[1][0][-1].content

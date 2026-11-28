@@ -18,7 +18,7 @@ flowchart LR
 1. Resolve the public repository and its default branch commit. Read all evidence at that revision.
 2. Evaluate Documentation, Licensing, and Security in Python. These checks can publish results while the model API is unavailable.
 3. Give the model read-only tools to list candidate documents, search relevant passages, and read files. The model selects evidence and proposes judgments for Model Documentation and AI Transparency.
-4. Resolve the selected source IDs and line ranges against the text shown to the model. Python extracts the verbatim quote and makes the commit-pinned link. A finding of absence requires a successful, complete inventory and full review of the relevant documents.
+4. Resolve the selected source IDs and line ranges against the text shown to the model. For a long source line, the model can select a numbered excerpt within that line. Python extracts the verbatim quote and makes the commit-pinned link. A finding of absence requires a successful, complete inventory and full review of the relevant documents.
 5. Cross-check each document decision in one tool-free request. The verifier checks that the intended use and limitation describe the same model. For a proposed absence, it sees the fully reviewed documents. Python publishes `UNKNOWN` when the decision cannot be confirmed.
 
 ## Design decisions
@@ -31,7 +31,7 @@ flowchart LR
 
 ## Live acceptance after a provider change
 
-Use a fresh Streamlit session for each replay. Record the resolved commits once, then replay each scenario three times at those commits. Use the server logs or elapsed UI time to record the median and longest observed time per scenario.
+In each fresh Streamlit session, enter the repository URL and run the assessment. Record the resolved default-branch SHA shown in the app. Compare replays only when their SHAs match. For a same-session check with an incomplete assessment, use **Retry at this commit** to reuse the pinned SHA. For chat, use **New chat** to clear its history and keep the pinned SHA. Use the server logs or elapsed UI time to record the median and longest observed time per scenario.
 
 | Repository | Assessment and chat checks |
 | --- | --- |

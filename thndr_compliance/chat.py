@@ -47,6 +47,7 @@ MEASUREMENT_QUESTION = re.compile(
     r"^\s*what (?:is|was)\s+(?:the\s+)?([^?]{1,150}\b(?:rate|percentage|accuracy|score|latency|recall)\b[^?]{0,40})\?",
     re.I,
 )
+SPDX_APPROVAL = re.compile(r"\b(?:approv(?:e[ds]?|al)|allow(?:ed|list(?:ed)?)|meets?|met)\b", re.I)
 LICENSE_QUOTE = re.compile(r"\b(?:quote|cite)\b[^?!;.]{0,80}\blicen[cs]e\b", re.I)
 LICENSE_CLAUSE = re.compile(r"\b(?:may|must|shall|permit\w*|restrict\w*|prohibit\w*|subject to)\b", re.I)
 FALLBACK_WORDS = {"general", "qualitative", "documented", "limitation", "relevant", "statement", "passage"}
@@ -68,6 +69,7 @@ question. Include a finding only when it directly answers something asked in thi
 displays the actual findings. To reason from a finding in a part, cite its
 evidence_id alone. To cite its excerpt, use the nested evidence_id alone. For new document or
 search evidence, include its evidence_id and the absolute start_line and end_line from the tool result.
+For a long line, cite the excerpt's own evidence_id and use its original line number for both.
 
 Address each supported part. Put missing evidence only in unanswered. Keep each supported claim
 separate from any statement about what is missing. If a requested value or narrow subgroup is
@@ -84,8 +86,8 @@ any UNKNOWN status as UNKNOWN. A license name or use restriction does not establ
 
 REPAIR_PROMPT = """Return the requested JSON object with status, parts, findings, and unanswered.
 Use references already shared in this turn. Use only evidence_id for a saved finding or excerpt.
-Use evidence_id, start_line, and end_line for new document or search evidence. Cite one or a few
-lines for each distinct claim. If the question asks for terms, prioritize operative clauses. Answer any supported
+Use evidence_id, start_line, and end_line for new document or search evidence. For a long line,
+use the evidence_id printed beside the excerpt. Cite one or a few lines for each distinct claim. If the question asks for terms, prioritize operative clauses. Answer any supported
 part, including a requested qualitative fallback at its documented scope when a measurement
 is missing. Retain unresolved topics as short verbatim phrases from the question. Do not call tools."""
 
@@ -291,12 +293,16 @@ def _verify_draft(
 ) -> _Verified:
     candidates = []
     checks = []
+    already_verified = 0
     complete_review = tools.review_coverage().complete
     for part in draft.parts:
         if not complete_review and REPOSITORY_ABSENCE.search(part.text):
             continue
         prepared = _prepare_part(part)
-        if prepared is None or prepared in previous.parts:
+        if prepared is None:
+            continue
+        if prepared in previous.parts:
+            already_verified += 1
             continue
         check = _claim_check(part, prepared, tools, question, complete_review=complete_review)
         if any(not source["context"] for source in check["sources"]):
@@ -320,7 +326,7 @@ def _verify_draft(
         supported = set()
         failure = f"Claim verification could not finish. {error}"
     accepted = [part for index, part in enumerate(candidates) if index in supported]
-    incomplete = draft.incomplete or len(accepted) != len(draft.parts)
+    incomplete = draft.incomplete or len(accepted) + already_verified != len(draft.parts)
     retained = [*previous.parts, *accepted]
     resolved = {part.topic.casefold() for part in retained if part.topic}
     for index, fallback in enumerate(fallbacks, start=fallback_start):
@@ -371,12 +377,16 @@ def _render_answer(verified: _Verified, question: str, reason: str | None = None
 def _explicit_findings(question: str, tools: EvidenceTools, entries: list[dict]) -> tuple[FindingReference, ...]:
     # Only direct references to an assessment control can bypass semantic relevance review.
     selected = []
+    ordered = sorted(entries, key=lambda item: -len(item["control"]))
     for clause in re.split(r"[.!?;\n]+", question):
-        if not ASSESSMENT_INTENT.search(clause):
+        asks_status = ASSESSMENT_INTENT.search(clause)
+        spdx = re.search(r"\bSPDX\b", clause, re.I) and (asks_status or SPDX_APPROVAL.search(clause))
+        if not (asks_status or spdx):
             continue
-        for entry in sorted(entries, key=lambda item: -len(item["control"])):
+        for entry in ordered:
             control = entry["control"]
-            if re.search(rf"\b{re.escape(control)}\b", clause, re.I):
+            named = asks_status and re.search(rf"\b{re.escape(control)}\b", clause, re.I)
+            if named or (control == "Licensing" and spdx):
                 selected.append(tools.finding_reference(entry["evidence_id"]))
                 clause = re.sub(rf"\b{re.escape(control)}\b", "", clause, flags=re.I)
     return tuple(dict.fromkeys(selected))
@@ -435,7 +445,14 @@ def _ask_model(
     if direct_quotes.parts:
         quoted = _verify_draft(model, direct_quotes, tools, question, turn, previous=verified)
         if quoted.parts:
-            return _render_answer(quoted, question)
+            verified = quoted
+            messages.insert(-1, PromptMessage(
+                "user", "These verified license excerpts will already appear in the answer. "
+                "Address the remaining parts of the current question using evidence or relevant findings. "
+                "List any parts you cannot verify in unanswered.\n"
+                + json.dumps([part.text for part in quoted.parts], ensure_ascii=False),
+            ))
+    seeded_quotes = bool(verified.parts)
 
     def final_draft(context: dict) -> _Draft | ChatAnswer | None:
         reply = synthesize(model, messages, tools, turn=turn, budget=budget,
@@ -456,6 +473,8 @@ def _ask_model(
         budget.synthesized = True
 
     if isinstance(draft, ChatAnswer):
+        if seeded_quotes:
+            return _render_answer(replace(verified, error=draft.text), question, "partial")
         return draft
 
     needs_repair = draft is None or (draft.incomplete or (
@@ -498,7 +517,7 @@ def _ask_model(
                 verified = _verify_draft(model, quoted, tools, question, turn, previous=verified)
 
     note = repair_error or verified.error
-    if not note and not (verified.parts or verified.unanswered):
+    if not note and (not (verified.parts or verified.unanswered) or (seeded_quotes and draft is None)):
         note = stopped or (INVALID_REPLY if draft is None else "")
     if note:
         verified = replace(verified, error=note)

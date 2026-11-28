@@ -31,6 +31,7 @@ MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 24
 EVIDENCE_BUDGET = 48_000
 MAX_CITATION_CHARS = 1600
+EXCERPT_ID = re.compile(r"excerpt:(.+):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})")
 STATUSES = ("PASS", "FAIL", "UNKNOWN")
 CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.)[^\s>]+>?")
@@ -102,7 +103,10 @@ Markdown around the JSON. If asked for a final review of specific controls, retu
 Each value is an object with status (PASS, FAIL, or UNKNOWN), explanation (a concise string),
 and citations (an array of objects with evidence_id, start_line, end_line, and kind).
 Use the absolute line numbers printed beside the evidence. For one line, set start_line and end_line
-to the same number. Cite one or a few lines per reference and an appropriate kind: model_card,\nintended_use, or limitation.
+to the same number. Cite one or a few lines per reference and an appropriate kind: model_card,\nintended_use, or limitation. Long lines are shown as shorter excerpts, each with its own evidence_id.
+Use the excerpt's evidence_id and set both line numbers to its original line number. For example,
+{"evidence_id":"excerpt:file:model-card.md:12:2","start_line":12,"end_line":12,"kind":"model_card"}.
+Use the parent evidence_id only for full numbered lines. Read the document if a search window omits the line.
 For a FAIL after full review, use an empty citations array unless a quote actually establishes one
 part of the control. Do not cite a bare heading, link, or vague claim as evidence of a missing criterion.
 Use no more than one citation per required kind for PASS. Do not invent facts or URLs."""
@@ -141,6 +145,23 @@ class _Source:
     path: str
     text: str
     start_line: int
+
+
+def _line_excerpts(line: str) -> list[str]:
+    """Split an oversized line into verbatim, numbered excerpts."""
+    excerpts = []
+    while len(line) > MAX_CITATION_CHARS:
+        window = line[:MAX_CITATION_CHARS]
+        sentence = max(window.rfind(". "), window.rfind("! "), window.rfind("? "))
+        if sentence >= 0:
+            end = sentence + 1
+        else:
+            space = max(window.rfind(" "), window.rfind("\t"))
+            end = space + 1 if space >= len(window) // 2 else len(window)
+        excerpts.append(line[:end])
+        line = line[end:]
+    excerpts.append(line)
+    return excerpts
 
 
 def _without_links(text: str) -> str:
@@ -348,9 +369,16 @@ class EvidenceTools:
     @staticmethod
     def _numbered_source(key: str, source: _Source) -> dict:
         lines = source.text.split("\n") if source.text else []
+        numbered = []
+        for number, line in enumerate(lines, source.start_line):
+            if len(line) <= MAX_CITATION_CHARS:
+                numbered.append(f"{number}: {line}")
+            else:
+                numbered.extend(f"{number}. [evidence_id excerpt:{key}:{number}:{index}] {part}"
+                                for index, part in enumerate(_line_excerpts(line), 1))
         return {"evidence_id": key, "path": source.path, "start_line": source.start_line,
                 "end_line": source.start_line + len(lines) - 1 if lines else None,
-                "text": "\n".join(f"{n}: {line}" for n, line in enumerate(lines, source.start_line))}
+                "text": "\n".join(numbered)}
 
     def _share(self, evidence_id: str, path: str, text: str, start_line: int) -> dict:
         previous = self._seen.get(evidence_id)
@@ -393,13 +421,25 @@ class EvidenceTools:
         if value.keys() - {"evidence_id", "start_line", "end_line", "kind"}:
             return None
         start, end, kind = value.get("start_line"), value.get("end_line"), value.get("kind")
-        source = self._seen.get(key)
-        if source is None or type(start) is not int or type(end) is not int:
+        if type(start) is not int or type(end) is not int:
+            return None
+        excerpt = EXCERPT_ID.fullmatch(key)
+        source = self._seen.get(excerpt[1] if excerpt else key)
+        if source is None:
             return None
         lines = source.text.split("\n")
         if not source.start_line <= start <= end < source.start_line + len(lines):
             return None
-        quote = "\n".join(lines[start - source.start_line:end - source.start_line + 1])
+        selected = lines[start - source.start_line:end - source.start_line + 1]
+        if excerpt:
+            if start != end or start != int(excerpt[2]) or len(selected[0]) <= MAX_CITATION_CHARS:
+                return None
+            segments = _line_excerpts(selected[0])
+            index = int(excerpt[3]) - 1
+            if index >= len(segments):
+                return None
+            selected = [segments[index]]
+        quote = "\n".join(selected)
         if not quote.strip() or len(quote) > MAX_CITATION_CHARS:
             return None
         if kind == "model_card":
@@ -839,7 +879,9 @@ def _review_document_decisions(
     context = {"commit": tools.snapshot.commit_sha, "controls": targets, "remaining_files": pending[:100]}
     instruction = (
         "Review only the requested controls. Use evidence at this commit and return exactly one "
-        "JSON object for those controls. Return UNKNOWN when evidence is insufficient."
+        "JSON object for those controls. If a line is displayed in excerpts, use the evidence_id "
+        "printed beside the excerpt and use its original line number for both start_line and end_line. "
+        "Return UNKNOWN when evidence is insufficient."
     )
     try:
         if can_extend and response is not None and budget.replies > 1 and budget.calls:

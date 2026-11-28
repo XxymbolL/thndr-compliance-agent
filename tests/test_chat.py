@@ -628,7 +628,7 @@ def test_detected_license_terms_are_readable_without_changing_formal_license_sta
         reference = {"evidence_id": license_hit["evidence_id"], "start_line": 1, "end_line": 1}
         warm_model = ScriptedModel([answer_reply(wording, reference), approvals(True)])
         warm_answer = ask(warm_model, tools, question, report=report)
-        quote_model = ScriptedModel([approvals(True)])
+        quote_model = ScriptedModel([approvals(True), answer_reply(wording, reference)])
         quoted = ask(quote_model, tools, f"{question} Quote the license terms.", report=report)
         assert quoted.citations == answer.citations and not quote_model.requests[0][1]
         assert not any(isinstance(message, ToolResult) for message in warm_model.requests[0][0])
@@ -712,3 +712,38 @@ def test_verified_fallback_names_measurement_when_the_draft_omits_unanswered():
 
     assert answer.citations[0].quote == quote
     assert "I could not verify small-object error rate at this commit." in answer.text
+
+
+@pytest.mark.parametrize("remaining_response", ["finding", "unanswered", "timeout"])
+def test_cached_license_quotes_preserve_the_spdx_part(remaining_response):
+    from thndr_compliance.agent import run_assessment
+
+    wording = "You may redistribute the model weights under these conditions."
+    question = "Quote the license terms for redistribution. Does the repository meet the approved SPDX list?"
+    topic = "Does the repository meet the approved SPDX list"
+    with repo_transport(objective=True, extra_documents={"LICENSE": wording},
+                        license_spdx="NOASSERTION") as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        report = run_assessment(github, SNAPSHOT, None, tools=tools)
+        tools.begin_turn(chat=True)
+        tools.catalog.read("LICENSE")
+        if remaining_response == "finding":
+            # An explicit approval question still gets the saved status if the draft omits it.
+            reply = ModelReply('{"status":"unverified"}')
+        elif remaining_response == "unanswered":
+            reply = ModelReply(json.dumps({"status": "unverified", "unanswered": [topic]}))
+        else:
+            reply = GatewayError("The request timed out.")
+        model = ScriptedModel([approvals(True), reply, reply])
+        answer = ask(model, tools, question, report=report if remaining_response == "finding" else None)
+
+    assert answer.citations[0].quote == wording
+    assert len(model.requests) >= 2
+    assert wording in model.requests[1][0][-2].content
+    if remaining_response == "finding":
+        assert [(finding.control, finding.status) for finding in answer.findings] == [("Licensing", "UNKNOWN")]
+    elif remaining_response == "unanswered":
+        assert topic in answer.text
+    else:
+        assert "timed out" in answer.text

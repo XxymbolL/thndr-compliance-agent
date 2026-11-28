@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 from dotenv import dotenv_values
 
-from thndr_compliance.timing import request_seconds
+from thndr_compliance.timing import logger, request_seconds
 
 API_ROOT = "https://api.github.com"
 REPOSITORY_PATH = re.compile(r"/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,104})/?")
@@ -238,19 +238,25 @@ class GitHubClient:
             raise GitHubError(f"{evidence_name} absence could not be confirmed at the assessed commit.")
 
     def _get(self, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
-        timeout = request_seconds(10.0)
-        if timeout == 0:
-            raise GitHubError("The turn time budget expired before GitHub retrieval finished.")
         url = f"{API_ROOT}{path}"
-        try:
-            if isinstance(self._transport, httpx.AsyncClient):
-                assert self._runner is not None
-                return self._runner.run(self._async_get(url, params, timeout))
-            return self._transport.get(url, params=params, follow_redirects=False, timeout=timeout)
-        except (httpx.TimeoutException, TimeoutError):
-            raise GitHubError("GitHub did not respond in time. Try again.") from None
-        except (httpx.RequestError, httpx.InvalidURL):
-            raise GitHubError("Could not make a request to the GitHub API.") from None
+        attempt = 0
+        while True:
+            timeout = request_seconds(10.0)
+            if timeout == 0:
+                raise GitHubError("The turn time budget expired before GitHub retrieval finished.")
+            attempt += 1
+            try:
+                if isinstance(self._transport, httpx.AsyncClient):
+                    assert self._runner is not None
+                    return self._runner.run(self._async_get(url, params, timeout))
+                return self._transport.get(url, params=params, follow_redirects=False, timeout=timeout)
+            except (httpx.TimeoutException, TimeoutError):
+                retry = attempt == 1 and request_seconds(10.0) > 0
+                logger.info("github_read_timeout attempt=%d retry=%s", attempt, retry)
+                if not retry:
+                    raise GitHubError("GitHub did not respond in time. Try again.") from None
+            except (httpx.RequestError, httpx.InvalidURL):
+                raise GitHubError("Could not make a request to the GitHub API.") from None
 
 
     async def _async_get(self, url: str, params: dict[str, str] | None, timeout: float) -> httpx.Response:

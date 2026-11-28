@@ -451,8 +451,10 @@ class EvidenceTools:
             permalink += f"-L{end}"
         return Citation(permalink, quote, kind)
 
-    def shared_passages(self, terms: set[str], *, limit: int, path: str | None = None) -> tuple[Citation, ...]:
-        """Select matching lines only from evidence already shared in this turn."""
+    def shared_passages(
+        self, terms: set[str], *, limit: int, path: str | None = None,
+    ) -> tuple[tuple[Citation, dict], ...]:
+        """Select matching lines and their references from evidence shared in this turn."""
         terms = {term[:6] for term in terms}
         matches = []
         for key, source in self._seen.items():
@@ -467,11 +469,12 @@ class EvidenceTools:
         matches.sort(key=lambda item: -item[0])
         citations = {}
         for _, key, number in matches:
-            if citation := self.citation({"evidence_id": key, "start_line": number, "end_line": number}):
-                citations[citation] = None
+            reference = {"evidence_id": key, "start_line": number, "end_line": number}
+            if citation := self.citation(reference):
+                citations.setdefault(citation, reference)
                 if len(citations) == limit:
                     break
-        return tuple(citations)
+        return tuple(citations.items())
 
     def citation_context(self, citation: Citation, *, require_provenance: bool = False) -> str:
         url = urlsplit(citation.source_url)
@@ -536,7 +539,7 @@ def complete_phase(
     if not turn.has_time(phase):
         raise GatewayError(turn.expiration_message(phase))
     try:
-        with turn.measure(phase):
+        with turn.measure(phase, model_call=True):
             reply = model.complete(messages, tools=model_tools)
     except GatewayError:
         if not turn.has_time(phase):

@@ -193,3 +193,24 @@ def test_github_deadline_cancels_resolution():
         finally:
             runner.run(transport.aclose())
     assert cancelled == ["/repos/example/research"]
+
+
+def test_timed_out_github_read_retries_once_at_the_same_revision():
+    attempts = []
+    snapshot = RepositorySnapshot(parse_repository_url("https://github.com/example/research"), "main", COMMIT)
+
+    def respond(request):
+        attempts.append(request.url)
+        if len(attempts) == 1:
+            raise httpx.ReadTimeout("Transient read timeout", request=request)
+        return httpx.Response(200, json={
+            "type": "file", "path": "README.md", "encoding": "base64",
+            "content": base64.b64encode(b"# Project").decode(),
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        evidence = GitHubClient(transport).get_file(snapshot, "README.md")
+
+    assert evidence.text == "# Project"
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert attempts[1].params["ref"] == COMMIT

@@ -628,9 +628,9 @@ def test_detected_license_terms_are_readable_without_changing_formal_license_sta
         reference = {"evidence_id": license_hit["evidence_id"], "start_line": 1, "end_line": 1}
         warm_model = ScriptedModel([answer_reply(wording, reference), approvals(True)])
         warm_answer = ask(warm_model, tools, question, report=report)
-        quote_model = ScriptedModel([approvals(True), answer_reply(wording, reference)])
+        quote_model = ScriptedModel([answer_reply(wording, reference), approvals(True)])
         quoted = ask(quote_model, tools, f"{question} Quote the license terms.", report=report)
-        assert quoted.citations == answer.citations and not quote_model.requests[0][1]
+        assert quoted.citations == answer.citations and not quote_model.requests[-1][1]
         assert not any(isinstance(message, ToolResult) for message in warm_model.requests[0][0])
 
     assert "LICENSE" in listed["candidates"]
@@ -715,8 +715,22 @@ def test_verified_fallback_names_measurement_when_the_draft_omits_unanswered():
 
 
 @pytest.mark.parametrize("remaining_response", ["finding", "unanswered", "timeout"])
-def test_cached_license_quotes_preserve_the_spdx_part(remaining_response):
+def test_cached_license_quotes_preserve_the_spdx_part(remaining_response, monkeypatch, caplog):
     from thndr_compliance.agent import run_assessment
+    from thndr_compliance.timing import TurnBudget
+
+    elapsed = 0.0
+    monkeypatch.setattr("thndr_compliance.timing.monotonic", lambda: elapsed)
+    caplog.set_level("INFO", logger="thndr_compliance")
+    turn = TurnBudget("chat", 90, started=0)
+
+    class ExpiredDraft(ScriptedModel):
+        def complete(self, messages, *, tools=()):
+            nonlocal elapsed
+            reply = super().complete(messages, tools=tools)
+            if len(self.requests) <= 2:
+                elapsed = 54 if tools else 72
+            return reply
 
     wording = "You may redistribute the model weights under these conditions."
     question = "Quote the license terms for redistribution. Does the repository meet the approved SPDX list?"
@@ -734,16 +748,76 @@ def test_cached_license_quotes_preserve_the_spdx_part(remaining_response):
         elif remaining_response == "unanswered":
             reply = ModelReply(json.dumps({"status": "unverified", "unanswered": [topic]}))
         else:
-            reply = GatewayError("The request timed out.")
-        model = ScriptedModel([approvals(True), reply, reply])
-        answer = ask(model, tools, question, report=report if remaining_response == "finding" else None)
+            reply = ModelReply('{"status":"unverified"}')
+        model_type = ExpiredDraft if remaining_response == "timeout" else ScriptedModel
+        replies = [reply, approvals(True)] if remaining_response == "finding" else [reply, reply, approvals(True)]
+        model = model_type(replies)
+        answer = ask(model, tools, question, report=report if remaining_response == "finding" else None, turn=turn)
 
     assert answer.citations[0].quote == wording
-    assert len(model.requests) >= 2
-    assert wording in model.requests[1][0][-2].content
+    assert model.requests[0][1] and not model.requests[-1][1]
+    assert wording in model.requests[0][0][-2].content
     if remaining_response == "finding":
         assert [(finding.control, finding.status) for finding in answer.findings] == [("Licensing", "UNKNOWN")]
     elif remaining_response == "unanswered":
         assert topic in answer.text
     else:
-        assert "timed out" in answer.text
+        assert topic in answer.text
+        assert "time budget expired" in answer.text
+        assert turn.expired_phases == {"drafting", "synthesis"}
+        assert any("expired_phases=['drafting', 'synthesis']" in message
+                   and "'answer': 'partial'" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("slow_phase", ["verification", "drafting"])
+def test_compound_license_draft_reserves_time_for_verification(monkeypatch, slow_phase):
+    from thndr_compliance.agent import run_assessment
+    from thndr_compliance.timing import TurnBudget
+
+    elapsed = 0.0
+    clause = "You may redistribute the model weights under these conditions."
+    status_explanation = "GitHub did not identify an SPDX license for the detected file."
+    question = "Quote the license terms for redistribution. Does the repository meet the approved SPDX list?"
+
+    class SlowVerifier(ScriptedModel):
+        def complete(self, messages, *, tools=()):
+            nonlocal elapsed
+            self.requests.append((tuple(messages), tuple(tools)))
+            if tools:
+                elapsed += 54 if slow_phase == "drafting" else 5
+                context = json.loads(next(message.content.split(": ", 1)[1] for message in messages
+                                          if message.content.startswith("Active repository context: ")))
+                evidence = next(item for item in context["sources"] if item["path"] == "LICENSE")
+                return ModelReply(json.dumps({
+                    "status": "answer",
+                    "parts": [
+                        {"text": clause, "citations": [{"evidence_id": evidence["evidence_id"],
+                                                       "start_line": 1, "end_line": 1}]},
+                        {"text": status_explanation, "citations": [{"evidence_id": "finding:1"}]},
+                    ],
+                }))
+            elapsed += 22 if slow_phase == "drafting" else 73
+            return approvals(True, True)
+
+    monkeypatch.setattr("thndr_compliance.timing.monotonic", lambda: elapsed)
+    with repo_transport(objective=True, extra_documents={"LICENSE": clause}, license_spdx="NOASSERTION") as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        report = run_assessment(github, SNAPSHOT, None, tools=tools)
+        tools.begin_turn(chat=True)
+        tools.catalog.read("LICENSE")
+        model = SlowVerifier([])
+        answer = ask(model, tools, question, report=report, turn=TurnBudget("chat", 90, started=0))
+
+    assert [bool(available_tools) for _, available_tools in model.requests] == [True, False]
+    checks = json.loads(model.requests[-1][0][-1].content)
+    assert clause in answer.text
+    assert [(finding.control, finding.status) for finding in answer.findings] == [("Licensing", "UNKNOWN")]
+    if slow_phase == "verification":
+        assert {check["claim"] for check in checks} == {clause, status_explanation}
+        assert status_explanation in answer.text
+        assert answer.reason is None
+    else:
+        assert [check["claim"] for check in checks] == [clause]
+        assert "drafting time budget expired" in answer.text
+        assert answer.reason == "budget"

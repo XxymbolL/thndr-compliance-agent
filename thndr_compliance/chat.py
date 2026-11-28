@@ -255,7 +255,7 @@ def _fallback_parts(draft: _Draft, tools: EvidenceTools, question: str) -> tuple
     if not requested or (draft.parts and not draft.unanswered and not draft.incomplete):
         return ()
     terms = {word.rstrip("s") for word in TOKEN.findall(requested[1].casefold()) if len(word) > 3}
-    shared = tools.shared_passages(terms - FALLBACK_WORDS, limit=3)
+    shared = (citation for citation, _ in tools.shared_passages(terms - FALLBACK_WORDS, limit=3))
     cited = tuple(citation for part in draft.parts for citation in part.citations)
     candidates = []
     for citation in dict.fromkeys((*shared, *cited)):
@@ -267,15 +267,14 @@ def _fallback_parts(draft: _Draft, tools: EvidenceTools, question: str) -> tuple
     return tuple(candidates)
 
 
-def _requested_license_quotes(question: str, tools: EvidenceTools) -> _Draft:
+def _requested_license_quotes(question: str, tools: EvidenceTools) -> tuple[tuple[Citation, dict], ...]:
     path = tools.catalog.license_path
-    if not path or not LICENSE_QUOTE.search(question):
-        return _Draft()
+    if path is None:
+        return ()
     terms = {word.rstrip("s") for word in TOKEN.findall(question.casefold()) if len(word) > 3}
     terms.update(("permit", "restriction", "distribute", "grant", "condition"))
     citations = tools.shared_passages(terms, limit=8, path=path)
-    clauses = [citation for citation in citations if LICENSE_CLAUSE.search(citation.quote)]
-    return _Draft(parts=tuple(_AnswerPart(citation.quote, (citation,), ()) for citation in clauses[:4]))
+    return tuple((citation, reference) for citation, reference in citations if LICENSE_CLAUSE.search(citation.quote))[:4]
 
 
 @dataclass(frozen=True)
@@ -289,7 +288,7 @@ class _Verified:
 
 def _verify_draft(
     model: ModelClient, draft: _Draft, tools: EvidenceTools, question: str, turn: TurnBudget, *,
-    previous: _Verified,
+    previous: _Verified, license_quotes: tuple[Citation, ...] = (),
 ) -> _Verified:
     candidates = []
     checks = []
@@ -310,6 +309,14 @@ def _verify_draft(
         candidates.append(prepared)
         checks.append(check)
 
+    cited = {source for part in candidates for source in part.citations}
+    quote_options = tuple(source for source in license_quotes if source in cited) or license_quotes
+    license_start = len(checks)
+    literal_quotes = {part.citations[0] for part in candidates
+                      if len(part.citations) == 1 and part.text == part.citations[0].quote}
+    quoted = tuple(_AnswerPart(source.quote, (source,), ()) for source in quote_options if source not in literal_quotes)
+    checks.extend(_claim_check(part, part, tools, question, complete_review=complete_review) for part in quoted)
+
     fallbacks = tuple(part for part in _fallback_parts(draft, tools, question) if part not in previous.parts)
     fallback_start = len(checks)
     checks.extend(
@@ -327,7 +334,11 @@ def _verify_draft(
         failure = f"Claim verification could not finish. {error}"
     accepted = [part for index, part in enumerate(candidates) if index in supported]
     incomplete = draft.incomplete or len(accepted) + already_verified != len(draft.parts)
-    retained = [*previous.parts, *accepted]
+    retained = [*previous.parts, *accepted,
+                *(part for index, part in enumerate(quoted, start=license_start) if index in supported)]
+    if license_quotes:
+        incomplete |= not any(part.citations and part.citations[0] in quote_options
+                              and part.text == part.citations[0].quote for part in retained)
     resolved = {part.topic.casefold() for part in retained if part.topic}
     for index, fallback in enumerate(fallbacks, start=fallback_start):
         if index not in supported:
@@ -369,9 +380,25 @@ def _render_answer(verified: _Verified, question: str, reason: str | None = None
         notes.append("Some requested details could not be verified at this commit.")
     citations = tuple(dict.fromkeys(citation for part in verified.parts for citation in part.citations))
     if verified.parts or verified.findings:
-        reason = reason or ("partial_evidence" if topics else None)
+        reason = reason or ("partial_evidence" if topics or verified.incomplete else None)
         return ChatAnswer("answer", "\n\n".join(notes), citations, verified.findings, reason)
     return ChatAnswer("unverified", "\n\n".join(notes) or NO_VERIFIED_ANSWER, reason=reason or "evidence")
+
+
+def _asks_spdx_approval(clause: str) -> bool:
+    return bool(re.search(r"\bSPDX\b", clause, re.I) and (
+        ASSESSMENT_INTENT.search(clause) or SPDX_APPROVAL.search(clause)
+    ))
+
+
+def _license_remainder(question: str, findings: tuple[FindingReference, ...]) -> tuple[str, ...]:
+    clauses = re.split(r"[.!?;\n]+|\band (?=(?:can|could|does|do|is|are|what|whether|how|would)\b)",
+                       question, flags=re.I)
+    saved_license = any(finding.control == "Licensing" for finding in findings)
+    return tuple(clause for part in clauses if (clause := part.strip()) and not LICENSE_QUOTE.search(clause)
+                 and not (saved_license and (_asks_spdx_approval(clause)
+                                             or re.search(r"\blicensing\b", clause, re.I)
+                                             and ASSESSMENT_INTENT.search(clause))))
 
 
 def _explicit_findings(question: str, tools: EvidenceTools, entries: list[dict]) -> tuple[FindingReference, ...]:
@@ -380,7 +407,7 @@ def _explicit_findings(question: str, tools: EvidenceTools, entries: list[dict])
     ordered = sorted(entries, key=lambda item: -len(item["control"]))
     for clause in re.split(r"[.!?;\n]+", question):
         asks_status = ASSESSMENT_INTENT.search(clause)
-        spdx = re.search(r"\bSPDX\b", clause, re.I) and (asks_status or SPDX_APPROVAL.search(clause))
+        spdx = _asks_spdx_approval(clause)
         if not (asks_status or spdx):
             continue
         for entry in ordered:
@@ -432,7 +459,10 @@ def ask(
             answer = _ask_model(client, messages, tools, question, on_activity, turn, verified)
     except GatewayError as error:
         answer = _render_answer(replace(verified, error=str(error)), question, "model_unavailable")
-    turn.record(snapshot.repository.full_name, snapshot.commit_sha, {"answer": answer.reason or answer.status})
+    outcome = answer.status
+    if outcome == "answer":
+        outcome = "partial" if answer.reason else "complete"
+    turn.record(snapshot.repository.full_name, snapshot.commit_sha, {"answer": outcome, "reason": answer.reason})
     return answer
 
 
@@ -441,18 +471,16 @@ def _ask_model(
     on_activity: Callable[[ActivityEvent], None] | None, turn: TurnBudget, verified: _Verified,
 ) -> ChatAnswer:
     budget = ToolLoopBudget(replies=5)
-    direct_quotes = _requested_license_quotes(question, tools)
-    if direct_quotes.parts:
-        quoted = _verify_draft(model, direct_quotes, tools, question, turn, previous=verified)
-        if quoted.parts:
-            verified = quoted
-            messages.insert(-1, PromptMessage(
-                "user", "These verified license excerpts will already appear in the answer. "
-                "Address the remaining parts of the current question using evidence or relevant findings. "
-                "List any parts you cannot verify in unanswered.\n"
-                + json.dumps([part.text for part in quoted.parts], ensure_ascii=False),
-            ))
-    seeded_quotes = bool(verified.parts)
+    license_request = bool(LICENSE_QUOTE.search(question))
+    cached_quotes = _requested_license_quotes(question, tools) if license_request else ()
+    cached_answer = bool(cached_quotes) and not _license_remainder(question, verified.findings)
+    if cached_quotes:
+        messages.insert(-1, PromptMessage(
+            "user", "These are candidate license clauses. Choose useful ones by source reference. "
+            "Answer all parts of the current question and list any part you cannot verify in unanswered.\n"
+            + json.dumps([reference | {"preview": citation.quote[:120]} for citation, reference in cached_quotes],
+                         ensure_ascii=False),
+        ))
 
     def final_draft(context: dict) -> _Draft | ChatAnswer | None:
         reply = synthesize(model, messages, tools, turn=turn, budget=budget,
@@ -466,23 +494,25 @@ def _ask_model(
             draft = _parse_draft(parse_model_json(reply), tools, question)
         except RetrievalStopped as error:
             stopped = str(error)
-            draft = final_draft({"retrieval_stopped": stopped})
+            draft = None if cached_answer else final_draft({"retrieval_stopped": stopped})
     except GatewayError as error:
         draft = None
         stopped = f"{stopped} {error}".strip()
         budget.synthesized = True
 
     if isinstance(draft, ChatAnswer):
-        if seeded_quotes:
-            return _render_answer(replace(verified, error=draft.text), question, "partial")
-        return draft
+        if not license_request:
+            return draft
+        stopped = draft.text
+        draft = None
+        budget.synthesized = True
 
     needs_repair = draft is None or (draft.incomplete or (
         not draft.parts and tools.has_shared_evidence and (
             not draft.findings or bool(draft.unanswered and QUOTE_FALLBACK.search(question))
         )
     ))
-    if draft is not None:
+    if draft is not None and not license_request:
         # Verify a usable draft before trying to recover a separate missing part.
         has_fallback = bool(draft.unanswered and _fallback_parts(draft, tools, question))
         if draft.parts or draft.findings or has_fallback:
@@ -493,34 +523,53 @@ def _ask_model(
             needs_repair = False
 
     repair_error = ""
-    if needs_repair and not budget.synthesized and budget.replies and (
+    if needs_repair and not cached_answer and not budget.synthesized and budget.replies and (
         draft is None or tools.has_shared_evidence
     ):
         if turn.has_time("synthesis"):
             try:
-                revised = final_draft({"unanswered": verified.unanswered})
+                unresolved = draft.unanswered if license_request and draft is not None else verified.unanswered
+                revised = final_draft({"unanswered": unresolved})
                 if isinstance(revised, _Draft):
-                    verified = _verify_draft(model, revised, tools, question, turn, previous=verified)
-                elif isinstance(revised, ChatAnswer) and not (verified.parts or verified.findings):
+                    if license_request:
+                        draft = _merge_drafts(draft, revised)
+                    else:
+                        verified = _verify_draft(model, revised, tools, question, turn, previous=verified)
+                elif isinstance(revised, ChatAnswer) and not (license_request or verified.parts or verified.findings):
                     return revised
             except GatewayError as error:
                 repair_error = f"Chat repair could not finish. {error}"
         else:
             repair_error = f"Chat repair could not finish. {turn.expiration_message('synthesis')}"
 
-    if not verified.parts and not verified.error and tools.has_shared_evidence:
-        if QUOTE_FALLBACK.search(question):
-            verified = _verify_draft(model, _Draft(incomplete=True), tools, question, turn, previous=verified)
-        elif not direct_quotes.parts:
-            quoted = _requested_license_quotes(question, tools)
-            if quoted.parts:
-                verified = _verify_draft(model, quoted, tools, question, turn, previous=verified)
+    if license_request:
+        # A quotation and any other claims share the one verification window.
+        quotes = tuple(citation for citation, _ in _requested_license_quotes(question, tools))
+        no_draft = draft is None or not (draft.parts or draft.findings or draft.unanswered)
+        proposal = draft or _Draft(incomplete=True)
+        if no_draft:
+            proposal = replace(proposal, unanswered=_license_remainder(question, verified.findings))
+        verified = _verify_draft(model, proposal, tools, question, turn, previous=verified, license_quotes=quotes)
+    elif (not verified.parts and not verified.error and tools.has_shared_evidence
+          and QUOTE_FALLBACK.search(question)):
+        verified = _verify_draft(model, _Draft(incomplete=True), tools, question, turn, previous=verified)
 
     note = repair_error or verified.error
-    if not note and (not (verified.parts or verified.unanswered) or (seeded_quotes and draft is None)):
+    if not note and (not (verified.parts or verified.unanswered) or (license_request and draft is None)):
         note = stopped or (INVALID_REPLY if draft is None else "")
     if note:
         verified = replace(verified, error=note)
-    reason = ("budget" if not turn.has_time("verification") or repair_error and not turn.has_time("synthesis")
-              else "partial" if verified.parts or verified.findings else "verification") if note else None
+    reason = None
+    if note:
+        reason = "partial" if verified.parts or verified.findings else "verification"
+        if turn.expired_phases:
+            reason = "budget"
     return _render_answer(verified, question, reason)
+
+
+def _merge_drafts(initial: _Draft | None, revised: _Draft) -> _Draft:
+    if initial is None:
+        return revised
+    return replace(revised, parts=tuple(dict.fromkeys((*initial.parts, *revised.parts))),
+                   findings=tuple(dict.fromkeys((*initial.findings, *revised.findings))),
+                   unanswered=tuple(dict.fromkeys((*initial.unanswered, *revised.unanswered))))

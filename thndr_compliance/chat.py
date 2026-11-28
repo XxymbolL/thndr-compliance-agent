@@ -500,7 +500,10 @@ def ask(
 
     try:
         with (nullcontext(model) if model is not None else open_model()) as client:
-            answer = _ask_model(client, messages, tools, question, on_activity, turn, verified)
+            answer = _ask_model(
+                client, messages, tools, question, on_activity, turn, verified,
+                saved_license=any(entry["control"] == "Licensing" for entry in entries),
+            )
     except GatewayError as error:
         answer = _render_answer(replace(verified, error=str(error)), question, "model_unavailable")
     turn.record(snapshot.repository.full_name, snapshot.commit_sha,
@@ -510,7 +513,8 @@ def ask(
 
 def _ask_model(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, question: str,
-    on_activity: Callable[[ActivityEvent], None] | None, turn: TurnBudget, verified: _Verified,
+    on_activity: Callable[[ActivityEvent], None] | None, turn: TurnBudget, verified: _Verified, *,
+    saved_license: bool,
 ) -> ChatAnswer:
     budget = ToolLoopBudget(replies=5)
     license_request = bool(LICENSE_QUOTE.search(question))
@@ -557,8 +561,9 @@ def _ask_model(
             not draft.findings or bool(draft.unanswered and QUOTE_FALLBACK.search(question))
         )
     ))
-    # A draft that names an evidence gap can proceed with the cached clauses in one batch.
-    if cached_quotes and draft is not None and (draft.unanswered or not draft.incomplete):
+    # After a warm draft, give the remaining time to the one verification batch.
+    # Other requested parts still need evidence or an explicit gap.
+    if cached_quotes and (saved_license or (draft is not None and draft.unanswered)):
         needs_repair = False
 
     fallback_attempted = False

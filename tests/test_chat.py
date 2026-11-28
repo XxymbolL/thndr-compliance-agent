@@ -889,19 +889,24 @@ def test_saved_spdx_unknown_clears_only_the_duplicate_status_gap(caplog):
 
 
 def test_redistribution_quote_leaves_the_copyright_owner_unanswered(caplog):
+    from thndr_compliance.agent import run_assessment
+
     quote = "You may redistribute the model weights under these terms and conditions."
     owner_topic = "identify the copyright owner"
     question = f"Quote the redistribution terms and conditions from the license and {owner_topic}."
     caplog.set_level("INFO", logger="thndr_compliance")
     with repo_transport(objective=True, extra_documents={"LICENSE": quote}) as transport:
-        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        report = run_assessment(github, SNAPSHOT, None, tools=tools)
         tools.begin_turn(chat=True)
         tools.catalog.read("LICENSE")
-        hit = tools.catalog.search_cached("redistribute the model weights", limit=1)[0]
-        reply = answer_reply(quote, {"evidence_id": hit.evidence_id, "start_line": 1, "end_line": 1})
-        answer = ask(ScriptedModel([reply, approvals(True)]), tools, question)
+        model = ScriptedModel([ModelReply("Unreadable draft."), approvals(True)])
+        answer = ask(model, tools, question, report=report)
 
     assert [citation.quote for citation in answer.citations] == [quote]
     assert owner_topic in answer.text
+    assert not answer.findings
+    assert [bool(available) for _, available in model.requests] == [True, False]
     assert "conditions from the license" not in answer.text
     assert any("'answer': 'partial'" in message and "expired_phases=[]" in message for message in caplog.messages)

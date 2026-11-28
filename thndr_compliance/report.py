@@ -15,7 +15,7 @@ SCOPE_AND_METHOD = (
     "Security scope covers reporting policies inside the assessed repository.",
     "Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews "
     "Model Documentation and AI Transparency. Python verifies citations at the assessed commit and requires "
-    "full review to confirm absence.",
+    "full document review before publishing an absence-based finding.",
 )
 STATUS_DEFINITIONS = {
     "PASS": "the evidence supports the criterion.",

@@ -9,7 +9,7 @@ from thndr_compliance.github import DocumentEvidence, RepositorySnapshot
 
 TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 CHUNK_LINES = 12
-CHUNK_CHARS = 3200
+CHUNK_CHARS = 1600
 K1 = 1.2
 B = 0.75
 

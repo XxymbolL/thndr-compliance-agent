@@ -15,7 +15,7 @@ from thndr_compliance.github import (
     LicenseEvidence,
     RepositorySnapshot,
 )
-from thndr_compliance.retrieval import BM25Index, EvidenceChunk
+from thndr_compliance.retrieval import TOKEN, BM25Index, EvidenceChunk
 
 TEXT_EXTENSIONS = {".adoc", ".htm", ".html", ".markdown", ".md", ".mdx", ".rst", ".txt"}
 UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".rtf"}
@@ -101,6 +101,7 @@ class EvidenceCatalog:
         self._license_checked = False
         self._license_error: str | None = None
         self._include_license = False
+        self._source_reads: set[str] = set()
 
     def bind(self, github: GitHubClient, snapshot: RepositorySnapshot) -> None:
         self._github = github
@@ -110,6 +111,7 @@ class EvidenceCatalog:
 
     def begin_turn(self, *, retry_failed: bool = False, include_license: bool = False) -> None:
         self._read_attempts = 0
+        self._source_reads.clear()
         if include_license != self._include_license:
             self._include_license = include_license
             self._rebuild_candidates()
@@ -121,9 +123,6 @@ class EvidenceCatalog:
 
     def cached_document(self, path: str) -> DocumentEvidence | None:
         return self._documents.get(path)
-
-    def can_supply(self, path: str) -> bool:
-        return path in self._documents or (path not in self._unavailable and self._can_read())
 
     def get_readme(self) -> DocumentEvidence | None:
         if self._readme_error is not None:
@@ -155,10 +154,6 @@ class EvidenceCatalog:
             self._rebuild_candidates()
         return self._license
 
-    @property
-    def license_path(self) -> str | None:
-        return self._license.path if self._license else None
-
     def _discover_license(self) -> None:
         if self._include_license:
             try:
@@ -171,13 +166,16 @@ class EvidenceCatalog:
     def inventory_pending(self) -> bool:
         return self._inventory is None and self._inventory_error is None
 
-    def discover(self, *, include_license: bool = False) -> Coverage:
+    def _load_inventory(self) -> None:
         if self.inventory_pending:
             try:
                 self._inventory = self._github.list_files(self.snapshot)
             except GitHubError as error:
                 self._inventory_error = str(error)
             self._rebuild_candidates()
+
+    def discover(self, *, include_license: bool = False) -> Coverage:
+        self._load_inventory()
         try:
             self.get_readme()
         except GitHubError:
@@ -239,6 +237,50 @@ class EvidenceCatalog:
         if is_model_card_path(path):
             self._add_linked_documents(document)
         return document
+
+    def find_source_files(self, query: str) -> dict:
+        """Match paths in the pinned tree using filename and path terms."""
+        terms = set(TOKEN.findall(query.casefold()))
+        if not terms or len(query) > 200:
+            raise ValueError("Supply a filename or path terms of up to 200 characters.")
+        inventory = self._source_inventory()
+        matches = []
+        for path in inventory.paths:
+            if _is_document(path):
+                continue
+            name = path.casefold()
+            overlap = len(terms.intersection(TOKEN.findall(name)))
+            if overlap:
+                matches.append((query.casefold() not in name, -overlap, len(path), path))
+        return {"paths": [item[-1] for item in sorted(matches)[:10]],
+                "truncated": len(matches) > 10 or not inventory.complete}
+
+    def read_source(self, path: str) -> DocumentEvidence:
+        inventory = self._source_inventory()
+        if path not in inventory.paths or _is_document(path):
+            raise GitHubError("Use a source path from the active commit's file inventory.")
+        if path in self._unavailable:
+            raise GitHubError(self._unavailable[path])
+        if path not in self._source_reads:
+            if len(self._source_reads) >= 4:
+                raise GitHubError("The source file limit for this question was reached.")
+            self._source_reads.add(path)
+        if path not in self._documents:
+            try:
+                document = self._github.get_file(self.snapshot, path)
+                if document is None or "\0" in document.text:
+                    raise GitHubError("The source file could not be read as text at the active commit.")
+            except GitHubError as error:
+                self._unavailable[path] = str(error)
+                raise
+            self._documents[path] = document
+        return self._documents[path]
+
+    def _source_inventory(self) -> FileInventory:
+        self._load_inventory()
+        if self._inventory is None:
+            raise GitHubError(self._inventory_error or "The repository file inventory is unavailable.")
+        return self._inventory
 
     def search(self, query: str, *, limit: int = 5) -> tuple[EvidenceChunk, ...]:
         if not query.strip() or len(query) > 500 or not 1 <= limit <= 10:
@@ -334,14 +376,13 @@ def _adjacent_paragraph(lines: list[str], *, before: bool) -> str:
     return paragraphs[-1] if before else paragraphs[0]
 
 
-def source_context(text: str, start: int, end: int, quote: str, *, require_provenance: bool) -> str:
-    """Preserve the enclosing section and local qualifications of an anchored excerpt."""
-    fallback = "" if require_provenance else quote
+def source_context(text: str, start: int, end: int, quote: str) -> str:
+    """Provide the enclosing section, table labels, and local qualifications."""
     lines = text.split("\n")
     start -= 1
     passage = "\n".join(lines[start:end])
     if quote not in passage:
-        return fallback
+        return quote
 
     headings: list[tuple[int, str]] = []
     floor, ceiling = 0, len(lines)
@@ -356,33 +397,30 @@ def source_context(text: str, start: int, end: int, quote: str, *, require_prove
         headings.append((level, heading))
         floor = min(start, index + heading.count("\n") + 1)
 
-    if not require_provenance:
-        offset = passage.index(quote)
-        nearby = "\n".join(lines[max(floor, start - 1):start])[-300:]
-        following = "\n".join(lines[end:min(ceiling, end + 1)])[:300]
-        context = [nearby, passage[max(0, offset - 300):offset + len(quote) + 300], following]
-    else:
-        left, right = start, end
-        if any("|" in line for line in lines[start:end]):
-            while left > floor and "|" in lines[left - 1]:
-                left -= 1
-            while right < ceiling and "|" in lines[right]:
-                right += 1
-            if right - left < 3 or not TABLE_DIVIDER.fullmatch(lines[left + 1]):
-                return ""
-            # Preserve column labels even when the citation contains only one row.
-            passage = "\n".join([*lines[left:left + 2], *lines[max(start, left + 2):end]])
-        context = [
-            _adjacent_paragraph(lines[floor:left], before=True),
-            passage,
-            _adjacent_paragraph(lines[right:ceiling], before=False),
-        ]
-    result = "\n\n".join(piece for piece in (*(heading for _, heading in headings), *context) if piece)
+    left, right = start, end
+    table_header = ""
+    if any("|" in line for line in lines[start:end]):
+        while left > floor and "|" in lines[left - 1]:
+            left -= 1
+        while right < ceiling and "|" in lines[right]:
+            right += 1
+        if left + 1 < start and TABLE_DIVIDER.fullmatch(lines[left + 1]):
+            table_header = lines[left][:350]
+        else:
+            left, right = start, end
+
+    offset = passage.index(quote)
+    section = "\n".join(heading for _, heading in headings)[-400:]
+    before = _adjacent_paragraph(lines[floor:left], before=True)[-350:]
+    after = _adjacent_paragraph(lines[right:ceiling], before=False)[:350]
+    quoted_context = passage[max(0, offset - 150):offset + len(quote) + 150]
+    result = "\n\n".join(piece for piece in (section, before, table_header, quoted_context, after) if piece)
     footnotes = _referenced_footnotes(lines, result)
-    if footnotes is None:
-        return fallback
-    result = "\n\n".join((result, *footnotes))
-    return result if len(result) <= CONTEXT_LIMIT else fallback
+    if footnotes is not None:
+        expanded = "\n\n".join((result, *footnotes))
+        if len(expanded) <= CONTEXT_LIMIT:
+            return expanded
+    return result[:CONTEXT_LIMIT - 50] + "\n\nReferenced context is incomplete."
 
 
 def _is_text(path: str) -> bool:

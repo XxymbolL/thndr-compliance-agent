@@ -8,8 +8,8 @@ from reportlab.platypus.doctemplate import LayoutError
 from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.chat import ChatTurn, ask
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
-from thndr_compliance.llm import (
-    DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, GatewayError, model_client_from_env, turn_budget,
+from thndr_compliance.runtime import (
+    DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, GatewayError, agent_runtime_from_env, turn_budget,
 )
 from thndr_compliance.timing import TurnBudget
 from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
@@ -23,7 +23,8 @@ TOOL_LABELS = {
     "list_candidate_documents": "List evidence files",
     "read_document": "Read document",
     "search_repository_evidence": "Search repository evidence",
-    "unrecognized tool": "Unrecognized tool",
+    "find_source_files": "Find source files",
+    "read_source": "Read source lines",
 }
 OUTCOME_LABELS = {
     "ok": "Completed",
@@ -202,7 +203,7 @@ def _assessment_page(repository_url):
                 try:
                     if config_error:
                         raise GatewayError(config_error)
-                    with model_client_from_env() as model:
+                    with agent_runtime_from_env() as model:
                         result = run_assessment(github, tools.snapshot, model, tools=tools,
                                                 on_stage=show_stage, on_activity=show_activity, turn=turn)
                 except GatewayError as error:
@@ -241,7 +242,7 @@ def _submit_question(repository_url, question, *, on_activity):
         activity_start = len(tools.activity)
         answer = ask(
             None, tools, question, report=st.session_state.get("assessment_result"), history=history,
-            on_activity=on_activity, open_model=model_client_from_env, turn=turn,
+            on_activity=on_activity, open_model=agent_runtime_from_env, turn=turn,
         )
         activity = tuple(tools.activity[activity_start:])
         turn = ChatTurn(question, answer.text, answer.citations, activity, answer.findings)

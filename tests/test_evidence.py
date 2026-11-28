@@ -223,3 +223,35 @@ def test_unsupported_document_keeps_absence_coverage_incomplete():
 
     assert not coverage.complete
     assert any("evaluation/LIMITATIONS.pdf" in issue for issue in coverage.issues)
+
+
+def test_citation_context_preserves_table_columns_and_referenced_notes():
+    from thndr_compliance.evidence import source_context
+
+    row = "| English | 65% [^sample] |"
+    document = "\n".join([
+        "## Evaluation", "", "| Language | Share of benchmark examples |", "|---|---|",
+        "| French | 11% |", "| Spanish | 24% |", row, "", "## Notes", "",
+        "[^sample]: This is benchmark composition, not a transcription error rate.",
+    ])
+    context = source_context(document, 7, 7, row)
+    assert "Share of benchmark examples" in context
+    assert "[^sample]: This is benchmark composition" in context
+
+
+def test_source_reads_stay_in_inventory_and_limit_distinct_files_per_turn():
+    paths = [f"src/module_{index}.py" for index in range(12)]
+    documents = {path: "VALUE = 1\n" for path in paths}
+    with repo_transport(documents=documents) as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        matches = catalog.find_source_files("module")
+        assert len(matches["paths"]) == 10 and matches["truncated"]
+        for path in paths[:4]:
+            assert catalog.read_source(path).text == "VALUE = 1\n"
+        assert catalog.read_source(paths[0]).path == paths[0]
+        with pytest.raises(GitHubError, match="source file limit"):
+            catalog.read_source(paths[4])
+        with pytest.raises(GitHubError, match="file inventory"):
+            catalog.read_source("../module.py")
+        catalog.begin_turn()
+        assert catalog.read_source(paths[4]).path == paths[4]

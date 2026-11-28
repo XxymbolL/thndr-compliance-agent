@@ -214,3 +214,36 @@ def test_timed_out_github_read_retries_once_at_the_same_revision():
     assert evidence.text == "# Project"
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert attempts[1].params["ref"] == COMMIT
+
+
+@pytest.mark.parametrize(("dotenv", "authorization"), [
+    (None, None),
+    ("", None),
+    ('GITHUB_TOKEN=""\n', None),
+    ('GITHUB_TOKEN="  "\n', None),
+    ('GITHUB_TOKEN="test-token"\n', "Bearer test-token"),
+])
+def test_github_client_authentication_from_dotenv(tmp_path, monkeypatch, dotenv, authorization):
+    from thndr_compliance.github import open_github_client
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    if dotenv is not None:
+        (tmp_path / ".env").write_text(dotenv)
+
+    def respond(request):
+        assert request.headers.get("Authorization") == authorization
+        if request.url.path.endswith("/commits/main"):
+            return httpx.Response(200, json={"sha": COMMIT})
+        return httpx.Response(200, json={
+            "full_name": "example/research", "private": False, "default_branch": "main",
+        })
+
+    class MockClient(httpx.AsyncClient):
+        def __init__(self, **options):
+            super().__init__(transport=httpx.MockTransport(respond), **options)
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockClient)
+    with open_github_client() as github:
+        snapshot = github.resolve(parse_repository_url("https://github.com/example/research"))
+    assert snapshot.commit_sha == COMMIT

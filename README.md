@@ -1,10 +1,17 @@
 # Thndr Compliance Agent
 
-Assess public GitHub repositories against five AI governance controls and ask natural-language questions about the evidence. The app reads repository documents through GitHub REST and links findings to the assessed commit.
+Assess public GitHub repositories against five AI governance controls and ask follow-up questions. Findings and citations refer to the assessed commit.
+
+## Whisper demo
+
+The sample assessment found **4 PASS, 1 FAIL, and 0 UNKNOWN**. The Security check found no `SECURITY.md` at the supported paths.
+
+- [Markdown report](reports/whisper.md) · [PDF report](reports/whisper.pdf)
+- [Assessment screenshot](demo/whisper-assessment.png) · [Chat screenshot](demo/whisper-follow-up.png)
 
 ## Run locally
 
-Use Python 3.11 or later. From the repository root, create an environment and install the app.
+From the repository root, create a virtual environment with Python 3.11 or later.
 
 ```sh
 python3.11 -m venv .venv
@@ -13,23 +20,14 @@ python -m pip install -e .
 test -f .env || cp .env.example .env
 ```
 
-Set `BASE_URL`, `API_KEY`, and `MODEL` in `.env` using a tool-capable model from your provider.
-Tool calling and structured outputs are handled by Pydantic AI. Use the Chat Completions endpoint
-for an OpenAI-compatible gateway.
+Set `LLM_PROVIDER`, `BASE_URL`, `API_KEY`, and a tool-capable `MODEL` in your local `.env`.
 
-| `LLM_PROVIDER` | Protocol | Example base URL |
+| `LLM_PROVIDER` | API | Example `BASE_URL` |
 | --- | --- | --- |
 | `openai` | OpenAI-compatible Chat Completions | `https://api.openai.com/v1` |
 | `anthropic` | Anthropic Messages | `https://api.anthropic.com` |
 
-The Whisper example was verified with `LLM_PROVIDER=openai` and `MODEL=bansos/glm-5.3-flash`
-on an OpenAI-compatible gateway. Set `BASE_URL` to your gateway's API base and supply its key
-locally. For other providers, select a model that supports function tools.
-
-Set `GITHUB_TOKEN` in `.env` for authenticated GitHub REST requests and a higher quota.
-A missing or blank token uses anonymous access for public repositories. Keep credentials in
-the ignored `.env` or in environment variables.
-Assessments default to a 600-second budget and chat turns to 90 seconds. Set `ASSESSMENT_TIMEOUT_SECONDS` or `CHAT_TIMEOUT_SECONDS` in `.env` to override them. `LLM_TIMEOUT_SECONDS` caps the provider's individual HTTP operations.
+Set `GITHUB_TOKEN` for a higher GitHub API quota. A blank token uses anonymous access. Keep credentials in the ignored `.env` or in environment variables. Timeout overrides are listed in [`.env.example`](.env.example).
 
 ```sh
 python -m streamlit run app.py
@@ -38,40 +36,36 @@ python -m streamlit run app.py
 ## Assess and ask questions
 
 1. Enter a public repository URL such as `https://github.com/openai/whisper` and select **Run assessment**.
-2. Select a control to review its explanation, evidence links, and next steps. Download the same assessment as Markdown or PDF.
-3. Open **Chat** to ask about repository documents, source code, or assessment results. Try
-   “What does the model card say about hallucinations?” or “How does Whisper choose CPU/GPU when
-   loading a model?” Open **Sources** for excerpts, **Assessment findings** for saved decisions,
-   and **Activity** for completed tool calls.
+2. Select a control to inspect its evidence, decision, and remediation. Download the report as Markdown or PDF.
+3. In **Chat**, ask “What does the model card say about hallucinations?” Open **Sources** to check the citations.
 
-**Run assessment** resolves the current default branch. **Retry at this commit** retries an incomplete review against the saved revision.
+**Retry at this commit** repeats an incomplete assessment against the same revision.
 
 ## Controls
 
-| Control | What satisfies it |
+| Control | PASS criterion |
 | --- | --- |
 | Documentation | A README contains non-whitespace text. |
 | Licensing | GitHub identifies the repository license as MIT or Apache 2.0. |
-| Model Documentation | A dedicated model card or a clearly labeled README model card section describes the model. |
-| AI Transparency | Repository documents state a specific intended use and at least one concrete limitation. |
+| Model Documentation | A dedicated model card or a README section labeled “Model Card” describes the model. |
+| AI Transparency | Repository documents identify a specific intended use or audience and a concrete limitation for the same model. |
 | Security | The first existing file at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md` contains non-whitespace text. |
 
-**PASS** means evidence satisfies the criterion. **FAIL** means completed checks establish a gap. **UNKNOWN** means incomplete evidence or verification prevents a decision.
+**FAIL** means completed checks establish a gap. **UNKNOWN** means incomplete evidence or verification prevents a decision.
 
-## Whisper example
+## Architecture
 
-The included report assesses `openai/whisper` at the commit recorded in the report.
+Streamlit runs the Python backend in one process to keep setup simple. Each session keeps its assessment and chat tied to one Git commit so citations remain reproducible as the default branch changes.
 
-- [Markdown report](reports/whisper.md) · [PDF report](reports/whisper.pdf)
-- [Assessment screenshot](demo/whisper-assessment.png) · [Chat screenshot](demo/whisper-follow-up.png)
-
-## Tests and architecture
+Python checks the README, license, and `SECURITY.md` through GitHub REST. Security checks for non-whitespace file content at the supported paths. A Pydantic AI agent selects evidence through bounded, read-only tools for the two document controls and chat. Python validates citation ranges against the text supplied to the agent, and a tool-free model pass checks whether the evidence supports the decision or claim.
 
 A document-based **FAIL** requires a complete inventory and full review of the in-scope candidates. Coverage lists generic notebooks outside documentation directories as outside scope when the notebook has no model-card or disclosure name and no candidate document links to it. Relevant notebooks and other unsupported document formats still block an absence finding.
+
+## Tests
 
 ```sh
 python -m pip install -e '.[dev]'
 python -m pytest
 ```
 
-The tests use local fixtures and mocked GitHub and LLM responses. See the [architecture](docs/architecture.md) for the tool loop, evidence checks, and design decisions.
+Tests use mocked GitHub and model responses and run without API credentials.

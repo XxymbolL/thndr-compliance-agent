@@ -167,7 +167,8 @@ def _reporting_destination(clause: str) -> tuple[str, str] | None:
 
 
 def _close_reporting_route(
-    clause: str, routes: dict[tuple[str, str], tuple[int, int, str]], closed: set[str],
+    clause: str, routes: dict[tuple[str, str], tuple[int, int, str]],
+    closed_in_section: set[str], explicitly_closed: set[str],
 ) -> None:
     if PUBLIC_REPORTS.search(clause):
         return
@@ -176,7 +177,7 @@ def _close_reporting_route(
         for value in (*REPORTING_CHANNEL.findall(clause), *REPORTING_URL.findall(clause))
     }
     if destinations:
-        closed.update(destinations)
+        explicitly_closed.update(destinations)
         for route in list(routes):
             if route[1] in destinations:
                 del routes[route]
@@ -186,7 +187,7 @@ def _close_reporting_route(
         # A reference such as "this mailbox" qualifies the most recent route of that kind.
         if route := next((route for route in reversed(routes) if route[0] == kind), None):
             del routes[route]
-            closed.add(route[1])
+            closed_in_section.add(route[1])
     else:
         routes.clear()
 
@@ -202,8 +203,9 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
         )
     lines = evidence.text.split("\n")
     routes: dict[tuple[str, str], tuple[int, int, str]] = {}
-    completed: list[tuple[int, int, str]] = []
-    closed: set[str] = set()
+    completed: list[tuple[tuple[str, str], tuple[int, int, str]]] = []
+    closed_in_section: set[str] = set()
+    explicitly_closed: set[str] = set()
     reporting_heading = None
     fence = ""
     for number, line in enumerate(lines, 1):
@@ -215,26 +217,27 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
         if fence:
             continue
         if heading := SECTION_HEADING.match(line):
-            completed.extend(routes.values())
+            completed.extend(routes.items())
             routes.clear()
-            closed.clear()
+            closed_in_section.clear()
             title = heading[1]
             reporting_heading = number if SECURITY_CONTEXT.search(title) and not PROHIBITION.search(title) else None
             continue
         for clause in PROSE_CLAUSE.split(text):
             if RETIRED_CHANNEL.search(clause):
-                _close_reporting_route(clause, routes, closed)
+                _close_reporting_route(clause, routes, closed_in_section, explicitly_closed)
                 continue
             route = _reporting_destination(clause)
-            if not route or route[1] in closed:
+            if not route or route[1] in closed_in_section or route[1] in explicitly_closed:
                 continue
             start = number if SECURITY_CONTEXT.search(clause) else reporting_heading
             if start is not None:
                 routes[route] = (start, number, clause)
 
-    completed.extend(routes.values())
-    if completed:
-        start, number, instruction = completed[0]
+    completed.extend(routes.items())
+    for (_, destination), (start, number, instruction) in completed:
+        if destination in explicitly_closed:
+            continue
         source = snapshot.file_url(evidence.path, line=start)
         excerpt = instruction[:200]
         citations = ()

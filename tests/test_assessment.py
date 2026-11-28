@@ -230,3 +230,26 @@ def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
         assert any(finding.explanation in alert.value for alert in alerts)
         assert f"**Status** `{finding.status}`" in markdown.split(f"## {name}\n", 1)[1].split("\n## ", 1)[0]
         assert finding.explanation in pdf
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_named_mailbox_closure_applies_across_policy_headings(replacement):
+    from thndr_compliance.assessment import assess_security
+    from thndr_compliance.github import DocumentEvidence, RepositorySnapshot
+
+    text = (
+        "## Reporting vulnerabilities\n"
+        "Report vulnerabilities by email to security@example.org.\n\n"
+        "## Maintenance notice\n"
+        "The mailbox security@example.org is no longer monitored.\n"
+    )
+    if replacement:
+        text += "Report vulnerabilities by email to reports@example.org.\n"
+    snapshot = RepositorySnapshot(parse_repository_url(REPO), "main", COMMIT)
+    finding = assess_security(snapshot, DocumentEvidence("SECURITY.md", text))
+
+    assert finding.status == ("PASS" if replacement else "UNKNOWN")
+    assert "security@example.org" not in (finding.excerpt or "")
+    if replacement:
+        assert finding.source_url == snapshot.file_url("SECURITY.md", line=6)
+        assert "reports@example.org" in finding.excerpt

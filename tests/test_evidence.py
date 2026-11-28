@@ -15,7 +15,7 @@ ENDPOINT = "/repos/example/research"
 
 
 def repo_transport(*, truncated=False, file_status=200, objective=False, extra_documents=None,
-                   documents=None, blocked_path=None):
+                   documents=None, blocked_path=None, license_spdx="MIT"):
     contents = {
         "README.md": (
             "[Supplement](reports/eval.md) "
@@ -51,7 +51,11 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
             })
         assert request.url.params["ref"] == SHA
         if objective and path == "/license":
-            return httpx.Response(200, json={"type": "file", "path": "LICENSE", "license": {"spdx_id": "MIT"}})
+            return httpx.Response(200, json={"type": "file", "path": "LICENSE", "license": {"spdx_id": license_spdx}})
+        if path == "/license":
+            return httpx.Response(404)
+        if path == "/contents":
+            return httpx.Response(200, json=[{"path": file} for file in contents if "/" not in file])
         if objective and path.endswith("/SECURITY.md"):
             return httpx.Response(404)
         file_path = "README.md" if path == "/readme" else path.removeprefix("/contents/")

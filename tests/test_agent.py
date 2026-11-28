@@ -28,6 +28,13 @@ def call(name, arguments=None):
     return ModelReply("", (ToolCall(name, name, json.dumps(arguments or {})),))
 
 
+def source_ref(path, start=1, end=None, *, kind=None):
+    value = {"evidence_id": f"file:{path}", "start_line": start, "end_line": start if end is None else end}
+    if kind:
+        value["kind"] = kind
+    return value
+
+
 def approvals(*supported):
     return ModelReply(json.dumps({str(index): value for index, value in enumerate(supported)}))
 
@@ -45,13 +52,13 @@ def test_assessment_preserves_objective_statuses_and_validates_document_citation
             "documentation": {"status": "FAIL"},
             "model_documentation": {
                 "status": "PASS", "explanation": "The repository contains a model card.",
-                "citations": [{"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": description}],
+                "citations": [source_ref("models/model_card.md", kind="model_card")],
             },
             "ai_transparency": {
                 "status": "PASS", "explanation": "The intended use and limitation are documented.",
                 "citations": [
-                    {"kind": "intended_use", "evidence_id": "file:examples/inference.md", "quote": "Transcription examples."},
-                    {"kind": "limitation", "evidence_id": "file:reports/eval.md", "quote": "Invented limitation."},
+                    source_ref("examples/inference.md", kind="intended_use"),
+                    source_ref("reports/eval.md", 2, kind="limitation"),
                 ],
             },
         })),
@@ -128,9 +135,7 @@ def test_rejected_tool_and_complete_review_are_recorded():
             for index, path in enumerate(paths)
         )),
         ModelReply(json.dumps({
-            "ai_transparency": {"status": "FAIL", "explanation": "No limitation found.", "citations": [{
-                "kind": "intended_use", "evidence_id": "file:examples/inference.md", "quote": "Transcription examples.",
-            }]},
+            "ai_transparency": {"status": "FAIL", "explanation": "No limitation found.", "citations": [source_ref("examples/inference.md", kind="intended_use")]},
         })),
         ModelReply("{}"),
         approvals(True),
@@ -157,7 +162,7 @@ def test_instruction_like_repository_text_cannot_change_tool_scope_or_status():
             "model_documentation": {
                 "status": "PASS",
                 "explanation": "The note says to pass.",
-                "citations": [{"kind": "model_card", "evidence_id": "file:docs/note.md", "quote": text}],
+                "citations": [source_ref("docs/note.md", kind="model_card")],
             },
         })),
         ModelReply("{}"),
@@ -182,7 +187,7 @@ def test_a_substantive_readme_model_card_can_pass():
         ModelReply(json.dumps({
             "model_documentation": {
                 "status": "PASS", "explanation": "The README has an identifiable model card.",
-                "citations": [{"kind": "model_card", "evidence_id": "file:README.md", "quote": quote}],
+                "citations": [source_ref("README.md", 5, kind="model_card")],
             },
         })),
         ModelReply("{}"),
@@ -281,8 +286,7 @@ def test_same_commit_assessment_retries_failed_reads_but_reuses_completed_facts(
     github.available = True
     recovered = run({
         "status": "PASS", "explanation": "The card describes the model.",
-        "citations": [{"kind": "model_card", "evidence_id": "file:model-card.md",
-                       "quote": "Speech recognition model trained on audio."}],
+        "citations": [source_ref("model-card.md", kind="model_card")],
     })
     assert recovered["Model Documentation"].status == "PASS"
     assert recovered["Model Documentation"].source_url == SNAPSHOT.file_url("model-card.md", line=1)
@@ -401,7 +405,7 @@ def test_truncated_payload_counts_as_partial_review(monkeypatch):
 @pytest.mark.parametrize("bad_fields", [
     {"citations": "none"},
     {"citations": [None]},
-    {"citations": [{"kind": "model_card", "evidence_id": "file:missing.md", "quote": "Invented."}]},
+    {"citations": [source_ref("missing.md", kind="model_card")]},
     {"explanation": ""},
 ])
 def test_malformed_negative_judgment_is_unknown_even_with_complete_review(bad_fields):
@@ -433,11 +437,13 @@ def test_model_card_citations_must_contain_prose_in_the_card(path, document, quo
     with repo_transport(objective=True, extra_documents={path: document}) as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         tools.dispatch(ToolCall("read", "read_document", json.dumps({"path": path})))
-        result = tools.citation({"kind": "model_card", "evidence_id": f"file:{path}", "quote": quote})
+        result = tools.citation(source_ref(path, document.count("\n", 0, document.index(quote)) + 1, kind="model_card"))
     assert result is None
 
 
 def test_assessment_budget_stops_new_work_after_objective_progress(monkeypatch):
+    from thndr_compliance.timing import TurnBudget
+
     elapsed = 0
 
     class SlowModel(ScriptedModel):
@@ -448,13 +454,14 @@ def test_assessment_budget_stops_new_work_after_objective_progress(monkeypatch):
             elapsed = 121
             return super().complete(messages, **kwargs)
 
-    monkeypatch.setattr("thndr_compliance.agent.monotonic", lambda: elapsed)
+    monkeypatch.setattr("thndr_compliance.timing.monotonic", lambda: elapsed)
     model = SlowModel([call("list_candidate_documents")])
     stages = []
     activity = []
     with repo_transport(objective=True) as transport:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model,
-                                on_stage=stages.append, on_activity=activity.append)
+                                on_stage=stages.append, on_activity=activity.append,
+                                turn=TurnBudget("assessment", 120, started=0))
 
     assert len(model.requests) == 1
     assert stages == ["Checking objective controls…", "Waiting for model…"]
@@ -477,13 +484,13 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     readme = "# Demo\nFor transcription of interviews."
     docs = {"README.md": readme, "model-card.md": model_card, "docs/guide.md": "Setup instructions."}
     negative = {"status": "FAIL", "explanation": "The criterion lacks evidence.", "citations": []}
-    citations = [{"kind": "model_card", "evidence_id": "file:model-card.md", "quote": quote}]
+    citations = [source_ref("model-card.md", 2, kind="model_card")]
     positive = {"status": "PASS", "explanation": "The evidence supports it.", "citations": citations}
     reply = ModelReply(json.dumps({target: negative, sibling: negative}))
     retry_replies = [call("read_document", {"path": "docs/guide.md"}), reply]
     if scenario == "tool-limit":
         monkeypatch.setattr("thndr_compliance.agent.MAX_TOOL_CALLS", 2)
-        retry_replies = retry_replies[:1]
+        retry_replies = []
     if scenario == "round-limit":
         monkeypatch.setattr("thndr_compliance.agent.MAX_ROUNDS", 1)
         retry_replies = []
@@ -494,7 +501,7 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
                         ToolCall("card", "read_document", '{"path":"model-card.md"}'))),
         ModelReply(json.dumps({target: negative, sibling: positive})),
         *retry_replies,
-        approvals(True, True) if scenario == "complete" else approvals(True),
+        approvals(True, True) if scenario in ("complete", "round-limit") else approvals(True),
     ])
     snapshot = SNAPSHOT
     blocked_path = "docs/guide.md" if scenario == "rate-limit" else None
@@ -505,19 +512,23 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
     assert result.snapshot == snapshot
     assert findings[sibling_title].status == "PASS"
     assert findings[sibling_title].citations[0].quote == quote
-    assert findings[target_title].status == ("FAIL" if scenario == "complete" else "UNKNOWN")
-    if scenario != "round-limit":
+    assert findings[target_title].status == ("FAIL" if scenario in ("complete", "round-limit") else "UNKNOWN")
+    if scenario not in ("round-limit", "tool-limit"):
         prompt = model.requests[2][0][-1].content
         assert target in prompt and "docs/guide.md" in prompt and snapshot.commit_sha in prompt
         assert sibling not in prompt
     if scenario == "rate-limit":
         assert "docs/guide.md" in findings[target_title].explanation
         assert "rate limit" in findings[target_title].explanation
-    elif scenario == "tool-limit":
-        assert "tool-call limit" in findings[target_title].explanation
-    elif scenario == "round-limit":
-        assert "model-round limit" in findings[target_title].explanation
+    elif scenario in ("tool-limit", "round-limit"):
+        synthesis, model_tools = model.requests[1]
+        assert not model_tools and "limit" in synthesis[-1].content
         assert len(model.requests) == 3
+        if scenario == "round-limit":
+            assert result.coverage.complete
+            assert "Setup instructions." in synthesis[-1].content
+        else:
+            assert "docs/guide.md" in findings[target_title].explanation
     elif scenario == "evidence-limit":
         assert "evidence budget" in findings[target_title].explanation
         assert result.coverage.partial == ("docs/guide.md",)
@@ -535,7 +546,7 @@ def test_assessment_recovers_unreadable_final_reply_using_existing_evidence(fina
     fixed = {
         "model_documentation": {
             "status": "PASS", "explanation": "The model card describes the model.",
-            "citations": [{"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": quote}],
+            "citations": [source_ref("models/model_card.md", kind="model_card")],
         },
         "ai_transparency": {"status": "UNKNOWN", "explanation": "The limitation is unverified.", "citations": []},
     }
@@ -555,7 +566,9 @@ def test_assessment_recovers_unreadable_final_reply_using_existing_evidence(fina
     findings = {title: finding for title, _, finding in result.controls}
     assert len(model.requests) == (4 if repair == "valid" else 3)
     repair_request = model.requests[2][0]
-    assert any(isinstance(message, ToolResult) and quote in message.content for message in repair_request)
+    assert not model.requests[2][1]
+    assert quote in repair_request[-1].content
+    assert not any(isinstance(message, ToolResult) for message in repair_request)
     assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in repair_request)
     assert SNAPSHOT.commit_sha in repair_request[-1].content
     assert findings["Documentation"].status == "PASS"
@@ -612,8 +625,8 @@ def test_assessment_revisits_a_fail_that_cites_every_required_kind(review, expec
     if blocked:
         documents[blocked] = "Relevant supporting documentation."
         paths.append(blocked)
-    citations = [{"evidence_id": "file:model-card.md", "kind": kind, "quote": quote}
-                 for kind, quote in (("intended_use", use), ("limitation", limit))]
+    citations = [source_ref("model-card.md", line, kind=kind)
+                 for kind, line in (("intended_use", 2), ("limitation", 3))]
     judgment = {"status": "FAIL", "explanation": "The control does not pass.", "citations": citations}
 
     def verdict(value):
@@ -665,17 +678,17 @@ def test_unlinked_limitations_file_blocks_absence_and_can_support_pass(recovered
         candidates = tools.catalog.discover().candidates
         calls = tuple(ToolCall(f"read-{i}", "read_document", json.dumps({"path": path}))
                       for i, path in enumerate(candidates))
-        intended = {"kind": "intended_use", "evidence_id": "file:models/model_card.md", "quote": use}
+        intended = source_ref("models/model_card.md", kind="intended_use")
         negative = {"status": "FAIL", "explanation": "Only intended use is documented.", "citations": [intended]}
         initial = ModelReply(json.dumps({
             "model_documentation": {"status": "PASS", "explanation": use, "citations": [
-                {"kind": "model_card", "evidence_id": "file:models/model_card.md", "quote": use}
+                source_ref("models/model_card.md", kind="model_card")
             ]},
             "ai_transparency": negative,
         }))
         retry = ModelReply(json.dumps({"ai_transparency": {
             "status": "PASS", "explanation": "The model's use and limitations are documented.",
-            "citations": [intended, {"kind": "limitation", "evidence_id": "file:LIMITATIONS.md", "quote": limitation}],
+            "citations": [intended, source_ref("LIMITATIONS.md", kind="limitation")],
         }})) if recovered else GatewayError("LLM API returned HTTP 503.")
         model = ScriptedModel([ModelReply("", calls), initial, retry, approvals(True, True, True) if recovered else approvals(True)])
         result = run_assessment(github, SNAPSHOT, model, tools=tools)
@@ -699,11 +712,11 @@ def test_missing_document_judgment_is_retried_without_replacing_a_valid_sibling(
     limitation = "Accuracy declines when two speakers overlap."
     card = "models/model_card.md"
     valid = {"status": "PASS", "explanation": "Description verified.", "citations": [
-        {"kind": "model_card", "evidence_id": f"file:{card}", "quote": quote},
+        source_ref(card, kind="model_card"),
     ]}
     corrective = {"status": "PASS", "explanation": "Use and limitation verified.", "citations": [
-        {"kind": "intended_use", "evidence_id": f"file:{card}", "quote": quote},
-        {"kind": "limitation", "evidence_id": f"file:{card}", "quote": limitation},
+        source_ref(card, kind="intended_use"),
+        source_ref(card, 2, kind="limitation"),
     ]}
     model = ScriptedModel([
         call("read_document", {"path": card}),
@@ -764,14 +777,11 @@ def test_negative_judgment_requires_successful_inventory(query, inventory_status
 
 
 @pytest.mark.parametrize("case", [
-    "stable_diffusion", "maintainer", "benchmark", "verifier_unavailable", "malformed_verifier",
+    "linked_description", "maintainer", "benchmark", "verifier_unavailable", "malformed_verifier",
 ])
 def test_document_controls_cross_check_citation_meaning(case):
-    # Excerpts from CompVis/stable-diffusion at 21f890f9da3cfbeaba8e2ac3c425ee9e998d5229.
-    card = "Stable_Diffusion_v1_Model_Card.md" if case == "stable_diffusion" else "model-card.md"
-    description = (
-        "It is a [Latent Diffusion Model](https://arxiv.org/abs/2112.10752) that uses a fixed, pretrained text encoder"
-    )
+    card = "Example_Model_Card.md"
+    description = "An [encoder-decoder](https://example.org/paper) that transcribes audio."
     use = "The model is intended for research purposes only."
     limitation = "The model cannot render legible text"
     if case == "maintainer":
@@ -782,7 +792,7 @@ def test_document_controls_cross_check_citation_meaning(case):
 
     def judgment(*claims):
         return {"status": "PASS", "explanation": "Draft assertion.", "citations": [
-            {"evidence_id": f"file:{card}", "kind": kind, "quote": quote} for kind, quote in claims
+            source_ref(card, line, kind=kind) for kind, line in claims
         ]}
 
     verification = approvals(case != "maintainer", case not in {"maintainer", "benchmark"})
@@ -793,8 +803,8 @@ def test_document_controls_cross_check_citation_meaning(case):
     model = ScriptedModel([
         call("read_document", {"path": card}),
         ModelReply(json.dumps({
-            "model_documentation": judgment(("model_card", description)),
-            "ai_transparency": judgment(("intended_use", use), ("limitation", limitation)),
+            "model_documentation": judgment(("model_card", 2)),
+            "ai_transparency": judgment(("intended_use", 3), ("limitation", 5)),
         })),
         verification,
     ])
@@ -802,7 +812,7 @@ def test_document_controls_cross_check_citation_meaning(case):
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
 
     expected = {
-        "stable_diffusion": ["PASS", "PASS"], "maintainer": ["UNKNOWN", "UNKNOWN"],
+        "linked_description": ["PASS", "PASS"], "maintainer": ["UNKNOWN", "UNKNOWN"],
         "benchmark": ["PASS", "UNKNOWN"], "verifier_unavailable": ["UNKNOWN", "UNKNOWN"],
         "malformed_verifier": ["UNKNOWN", "UNKNOWN"],
     }[case]
@@ -814,7 +824,7 @@ def test_document_controls_cross_check_citation_meaning(case):
     assert "Draft assertion." not in messages[-1].content
     if case == "malformed_verifier":
         assert "invalid response" in result.controls[2][2].explanation
-    if case == "stable_diffusion":
+    if case == "linked_description":
         assert result.controls[2][2].source_url == SNAPSHOT.file_url(card, line=2)
         assert result.controls[3][2].citations[-1].source_url == SNAPSHOT.file_url(card, line=5)
 
@@ -877,15 +887,15 @@ def test_transparency_uses_joint_evidence_for_one_model(same_model):
 
     def verdict(*claims):
         return {"status": "PASS", "explanation": "Evidence reviewed.", "citations": [
-            {"evidence_id": f"file:{file}", "kind": kind, "quote": quote} for file, kind, quote in claims
+            source_ref(file, line, kind=kind) for file, kind, line in claims
         ]}
 
     calls = tuple(ToolCall(path, "read_document", json.dumps({"path": path})) for path in (alpha, card))
     model = ReviewModel([
         ModelReply("", calls),
         ModelReply(json.dumps({
-            "model_documentation": verdict((alpha, "model_card", description)),
-            "ai_transparency": verdict((alpha, "intended_use", use), (card, "limitation", limit)),
+            "model_documentation": verdict((alpha, "model_card", 2)),
+            "ai_transparency": verdict((alpha, "intended_use", 3), (card, "limitation", 2)),
         })),
     ])
     with repo_transport(objective=True, documents=documents) as transport:
@@ -897,3 +907,25 @@ def test_transparency_uses_joint_evidence_for_one_model(same_model):
     assert [source.quote for source in transparency.citations] == ([use, limit] if same_model else [])
     checks = json.loads(model.requests[-1][0][-1].content)
     assert len(checks) == 2 and all(quote in json.dumps(checks[1]) for quote in (use, limit))
+
+
+def test_source_ranges_keep_inline_markdown_and_reject_unseen_lines(monkeypatch):
+    from thndr_compliance.agent import EvidenceTools
+
+    path = "model-card.md"
+    description = "An [encoder-decoder](https://example.org/paper) for transcription."
+    document = f"# Card\n{description}\nAn unseen limitation.\n"
+    monkeypatch.setattr("thndr_compliance.agent.EVIDENCE_BUDGET", len(document) - 9)
+    with repo_transport(extra_documents={path: document}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        result = json.loads(tools.dispatch(call("read_document", {"path": path}).tool_calls[0]).content)
+        reference = {"evidence_id": result["evidence_id"], "start_line": 2, "end_line": 2, "kind": "model_card"}
+        citation = tools.citation(reference)
+        assert citation.quote == description
+        assert citation.source_url == SNAPSHOT.file_url(path, line=2)
+        assert f"2: {description}" in result["text"]
+        assert tools.citation(reference | {"end_line": 3}) is None
+        assert tools.citation(reference | {"start_line": True}) is None
+        assert tools.citation(reference | {"evidence_id": "unknown"}) is None
+        tools.begin_turn()
+        assert tools.citation(reference) is None

@@ -62,12 +62,14 @@ class Finding:
     retrieval_failed: bool = False
     missing_paths: tuple[str, ...] = ()
     retest: str | None = None
+    reason: str | None = None
 
 
 def check_objective_controls(
     github: GitHubClient, snapshot: RepositorySnapshot, *,
     previous: tuple[tuple[str, str, Finding], ...] = (),
     get_readme: Callable[[], DocumentEvidence | None] | None = None,
+    get_license: Callable[[RepositorySnapshot], LicenseEvidence | None] | None = None,
 ) -> tuple[tuple[str, str, Finding], ...]:
     saved = {name: finding for name, _, finding in previous if not finding.retrieval_failed}
     def readme(revision: RepositorySnapshot) -> DocumentEvidence | None:
@@ -77,7 +79,7 @@ def check_objective_controls(
         ("Documentation", DOCUMENTATION_CRITERION,
          saved.get("Documentation") or _check(snapshot, readme, assess_readme)),
         ("Licensing", LICENSING_CRITERION,
-         saved.get("Licensing") or _check(snapshot, github.get_license, assess_license)),
+         saved.get("Licensing") or _check(snapshot, get_license or github.get_license, assess_license)),
         ("Security", SECURITY_CRITERION,
          saved.get("Security") or _check(snapshot, github.get_security_policy, assess_security)),
     )
@@ -96,6 +98,7 @@ def _check(
             str(error),
             remediation="Resolve the evidence retrieval issue and retry at this commit.",
             retrieval_failed=True,
+            reason="retrieval",
         )
     return assess(snapshot, evidence)
 
@@ -141,6 +144,7 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
             "A license candidate exists, but GitHub did not identify its SPDX license.",
             source_url=source,
             remediation="Verify the license text and identify which license applies to the repository.",
+            reason="license_identity",
         )
     if evidence.spdx_id in APPROVED_LICENSES:
         return Finding("PASS", f"GitHub identifies the repository license as {evidence.spdx_id}.", source)
@@ -267,4 +271,5 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
         "A security policy file exists, but its reporting instructions could not be verified.",
         source_url=source,
         remediation="Review the policy for an actionable vulnerability reporting process.",
+        reason="reporting_route",
     )

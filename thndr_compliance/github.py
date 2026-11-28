@@ -59,6 +59,7 @@ class DocumentEvidence:
 class LicenseEvidence:
     path: str
     spdx_id: str | None
+    document: DocumentEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -199,7 +200,14 @@ class GitHubClient:
             raise GitHubError("GitHub did not return a valid repository license file.")
         license_info = payload.get("license")
         spdx_id = license_info.get("spdx_id") if isinstance(license_info, dict) else None
-        return LicenseEvidence(path, spdx_id if isinstance(spdx_id, str) else None)
+        document = None
+        if "content" in payload:
+            try:
+                document = _document(payload, "license")
+            except GitHubError:
+                # License identity remains available when its text cannot be shared.
+                pass
+        return LicenseEvidence(path, spdx_id if isinstance(spdx_id, str) else None, document)
 
     def get_file(self, snapshot: RepositorySnapshot, path: str) -> DocumentEvidence | None:
         if not _is_file_path(path):

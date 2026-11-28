@@ -18,13 +18,25 @@ flowchart LR
 1. Resolve the public repository and its default branch commit. Read all evidence at that revision.
 2. Evaluate Documentation, Licensing, and Security in Python. These checks can publish results while the model API is unavailable.
 3. Give the model read-only tools to list candidate documents, search relevant passages, and read files. The model selects evidence and proposes judgments for Model Documentation and AI Transparency.
-4. Verify cited excerpts against the returned text and generate commit-pinned links. A finding of absence requires a successful, complete inventory and full review of the relevant documents.
+4. Resolve the selected source IDs and line ranges against the text shown to the model. Python extracts the verbatim quote and makes the commit-pinned link. A finding of absence requires a successful, complete inventory and full review of the relevant documents.
 5. Cross-check each document decision in one tool-free request. The verifier checks that the intended use and limitation describe the same model. For a proposed absence, it sees the fully reviewed documents. Python publishes `UNKNOWN` when the decision cannot be confirmed.
 
 ## Design decisions
 
-- **One tool loop for assessment and chat.** Both flows use the same repository-bound tools with limits on calls and evidence size. Chat can cite a saved finding or retrieve more evidence. It checks drafted claims in one tool-free batch and displays verified parts alongside canonical findings and source quotes. Later turns can retry reads that failed at the same commit. When a draft identifies a missing measurement and an applicable quote is already available, chat can verify that quote directly. If optional repair fails, the app retains saved findings, explicitly unanswered topics, and any independently verified fallback.
-- **Search and coverage serve different purposes.** BM25 helps the model find relevant passages. The evidence catalog also records which documents were read, skipped, or unavailable, so the assessment can distinguish confirmed gaps from incomplete review.
-- **Repository content is untrusted evidence.** Tool arguments are validated in Python. Tools read supported paths for the active commit through GitHub REST. The app verifies source IDs and quotes. A fresh request to the same model receives the verified excerpts and their context. Measurement checks include enclosing headings, table labels, and nearby captions or notes.
-- **One result for all report formats.** The UI, Markdown, and PDF render the same assessment record, including its revision, statuses, explanations, citations, and next steps.
-- **Provider adapters keep protocol details out of the workflow.** Both Chat Completions and Anthropic Messages use the same Python interface for requests and tool results. Session memory keeps the app self-contained for local review.
+- **Bounded retrieval and synthesis.** Assessment and chat share the evidence tool loop. Two batches without new evidence or review progress stop retrieval early. The final drafting slot is tool-free and receives the numbered sources already shared. If only a couple of assessment candidates remain, the app can read them within the remaining retrieval limits before synthesis.
+- **One elapsed-time budget.** The clock starts before commit resolution and covers GitHub requests, provider calls, retries, and verification. Both provider adapters use cancellable HTTP requests. A chat turn preserves verified parts and relevant saved findings if optional repair expires. Unanswered topics keep their wording from the question.
+- **Coverage and scope.** BM25 searches document evidence, while the catalog tracks which files were fully reviewed. Chat starts with matching excerpts from documents already cached at the active commit. The detected license file is also available in chat. Its terms can establish what the text permits or restricts. The Licensing control uses GitHub’s SPDX result and the rubric’s allowlist.
+- **Independent verification.** The verifier receives source excerpts and surrounding context. Measurements include headings, table labels, and nearby notes or footnotes. Chat batches relevance checks for saved findings alongside factual claims. The UI, Markdown, and PDF use the same assessment result.
+- **Local timings.** The server log records per-turn retrieval, drafting, synthesis, and verification seconds, tool count, and reason codes for unresolved controls. Each entry includes the repository and pinned commit.
+
+## Live acceptance after a provider change
+
+Use a fresh Streamlit session for each replay. Record the resolved commits once, then replay each scenario three times at those commits. Use the server logs or elapsed UI time to record the median and longest observed time per scenario.
+
+| Repository | Assessment and chat checks |
+| --- | --- |
+| Whisper | Five controls agree across formats. Ask what 65% measures and confirm no Security panel appears. Ask for the Spanish hallucination rate and a general limitation. The reply should name the unverified rate and cite the limitation at its documented scope. |
+| Stable Diffusion | Model Documentation cites the linked description verbatim. Ask which terms apply to pretrained weights and check for operative clauses in the pinned license file. Licensing stays `UNKNOWN` when GitHub reports `NOASSERTION`. |
+| tiktoken | Review both candidate documents. Each document control should reach a supported decision or give a specific reason for `UNKNOWN`. An older-tag question should identify the active commit. |
+
+For each assessment, compare the statuses, evidence, and commit-pinned source links in the UI, Markdown, and PDF.

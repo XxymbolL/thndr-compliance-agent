@@ -12,6 +12,7 @@ from thndr_compliance.github import (
     FileInventory,
     GitHubClient,
     GitHubError,
+    LicenseEvidence,
     RepositorySnapshot,
 )
 from thndr_compliance.retrieval import BM25Index, EvidenceChunk
@@ -62,7 +63,9 @@ class ReviewCoverage:
         if self.issues:
             parts.append(self.issues[0])
         if not parts:
-            parts.append(f"{len(self.partial) + len(self.unreviewed)} candidate file(s) still need full review.")
+            pending = (*self.partial, *self.unreviewed)
+            if pending:
+                parts.append(f"{len(pending)} candidate file(s) still need full review, including {pending[0]}.")
         return " ".join(parts)
 
     def sections(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -94,6 +97,10 @@ class EvidenceCatalog:
         self._unavailable: dict[str, str] = {}
         self._unsupported: tuple[str, ...] = ()
         self._index: BM25Index | None = None
+        self._license: LicenseEvidence | None = None
+        self._license_checked = False
+        self._license_error: str | None = None
+        self._include_license = False
 
     def bind(self, github: GitHubClient, snapshot: RepositorySnapshot) -> None:
         self._github = github
@@ -101,10 +108,14 @@ class EvidenceCatalog:
             self.snapshot = snapshot
             self._rebuild_candidates()
 
-    def begin_turn(self, *, retry_failed: bool = False) -> None:
+    def begin_turn(self, *, retry_failed: bool = False, include_license: bool = False) -> None:
         self._read_attempts = 0
+        if include_license != self._include_license:
+            self._include_license = include_license
+            self._rebuild_candidates()
         if retry_failed:
             self._inventory_error = None
+            self._license_error = None
             self._readme_error = None
             self._unavailable.clear()
 
@@ -129,11 +140,34 @@ class EvidenceCatalog:
                 self._rebuild_candidates()
         return self._readme
 
+    def get_license(self, snapshot: RepositorySnapshot) -> LicenseEvidence | None:
+        if self._license_error is not None:
+            raise GitHubError(self._license_error)
+        if not self._license_checked:
+            try:
+                self._license = self._github.get_license(snapshot)
+            except GitHubError as error:
+                self._license_error = str(error)
+                raise
+            self._license_checked = True
+            if self._license is not None and self._license.document is not None:
+                self._documents[self._license.path] = self._license.document
+            self._rebuild_candidates()
+        return self._license
+
+    def _discover_license(self) -> None:
+        if self._include_license:
+            try:
+                self.get_license(self.snapshot)
+            except GitHubError:
+                # Other documents remain useful when license metadata is unavailable.
+                pass
+
     @property
     def inventory_pending(self) -> bool:
         return self._inventory is None and self._inventory_error is None
 
-    def discover(self) -> Coverage:
+    def discover(self, *, include_license: bool = False) -> Coverage:
         if self.inventory_pending:
             try:
                 self._inventory = self._github.list_files(self.snapshot)
@@ -144,6 +178,8 @@ class EvidenceCatalog:
             self.get_readme()
         except GitHubError:
             pass
+        if include_license:
+            self._discover_license()
         return self.coverage()
 
     def coverage(self) -> Coverage:
@@ -177,6 +213,8 @@ class EvidenceCatalog:
     def read(self, path: str) -> DocumentEvidence:
         self.discover()
         if path not in self._candidates:
+            self._discover_license()
+        if path not in self._candidates:
             raise GitHubError("The requested file is outside the evidence catalog.")
         if path in self._documents:
             return self._documents[path]
@@ -201,7 +239,7 @@ class EvidenceCatalog:
     def search(self, query: str, *, limit: int = 5) -> tuple[EvidenceChunk, ...]:
         if not query.strip() or len(query) > 500 or not 1 <= limit <= 10:
             raise ValueError("Supply a search query of up to 500 characters and a result limit from 1 to 10.")
-        pending = self.discover().unread
+        pending = self.discover(include_license=True).unread
         while pending and self._can_read():
             try:
                 self.read(pending[0])
@@ -209,6 +247,9 @@ class EvidenceCatalog:
                 # Failed reads still count toward coverage and the read budget.
                 pass
             pending = self.discover().unread
+        return self.search_cached(query, limit=limit)
+
+    def search_cached(self, query: str, *, limit: int) -> tuple[EvidenceChunk, ...]:
         if self._index is None:
             self._index = BM25Index(self.snapshot, tuple(
                 document for path, document in self._documents.items() if path in self._candidates
@@ -222,6 +263,8 @@ class EvidenceCatalog:
         self._index = None
         paths = self._inventory.paths if self._inventory is not None else ()
         self._candidates = {path for path in paths if _is_document(path)}
+        if self._include_license and self._license is not None:
+            self._candidates.add(self._license.path)
         self._unsupported = tuple(sorted(path for path in paths
                                          if PurePosixPath(path).suffix.casefold() in UNSUPPORTED_DOCUMENT_EXTENSIONS))
         if self._readme is not None:

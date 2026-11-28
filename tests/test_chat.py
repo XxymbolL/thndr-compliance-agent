@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from test_agent import ScriptedModel, approvals, call
+from test_agent import source_ref, ScriptedModel, approvals, call
 from test_evidence import SNAPSHOT, repo_transport
 from thndr_compliance.agent import AssessmentResult, EvidenceTools
 from thndr_compliance.assessment import assess_security
@@ -20,7 +20,7 @@ def test_question_first_chat_uses_tools_and_verifies_sources():
     model = ScriptedModel([
         call("read_document", {"path": "reports/eval.md"}),
         answer_reply("The evaluation document discusses limitations.",
-                     {"evidence_id": "file:reports/eval.md", "quote": "Limitations are documented here."}),
+                     source_ref("reports/eval.md")),
         approvals(True),
     ])
     with repo_transport() as transport:
@@ -174,14 +174,14 @@ def test_streamlit_keeps_tool_activity_with_its_turn_and_repository(monkeypatch)
 
 @pytest.mark.parametrize("first_reply", [
     "Malformed output.",
-    answer_reply("Unsupported", {"evidence_id": "file:reports/eval.md", "quote": "Invented"}).content,
+    answer_reply("Unsupported", source_ref("reports/eval.md", 2)).content,
 ])
 def test_chat_repairs_invalid_reply_using_pinned_tool_results(first_reply):
     quote = "Limitations are documented here."
     model = ScriptedModel([
         call("read_document", {"path": "reports/eval.md"}),
         ModelReply(first_reply),
-        answer_reply(quote, {"evidence_id": "file:reports/eval.md", "quote": quote}),
+        answer_reply(quote, source_ref("reports/eval.md")),
         approvals(True),
     ])
     observed = []
@@ -195,20 +195,23 @@ def test_chat_repairs_invalid_reply_using_pinned_tool_results(first_reply):
     assert len(model.requests) == 4
     assert len(observed) == 1 and observed == tools.activity
     replay = model.requests[2][0]
-    assert any(isinstance(message, ToolResult) and quote in message.content for message in replay)
+    assert not model.requests[2][1]
+    assert quote in replay[-1].content
+    assert not any(isinstance(message, ToolResult) for message in replay)
     assert not any(isinstance(message, ModelReply) and not message.tool_calls for message in replay)
 
 
 def test_chat_repair_does_not_exceed_the_turn_budget():
-    model = ScriptedModel([call("list_candidate_documents")] * 4 + [ModelReply("Unreadable response.")])
+    model = ScriptedModel([call("list_candidate_documents")] * 3 + [ModelReply("Unreadable response.")])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         answer = ask(model, tools, "Where are the limitations?")
 
     assert answer.status == "unverified"
-    assert "model-round limit" in answer.text
-    assert len(model.requests) == 5
-    assert len(tools.activity) == 4
+    assert "no new evidence or review progress" in answer.text
+    assert len(model.requests) == 4
+    assert not model.requests[-1][1]
+    assert len(tools.activity) == 3
 
 
 @pytest.mark.parametrize("target", [
@@ -250,7 +253,7 @@ def test_security_follow_up_keeps_the_saved_finding_when_prose_cannot_be_verifie
 def test_unknown_finding_id_is_not_reused_across_turns():
     report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
     reply = ModelReply('{"status":"answer","findings":["finding:0"]}')
-    model = ScriptedModel([reply, reply, reply])
+    model = ScriptedModel([reply, approvals(True), reply, reply])
     with repo_transport() as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
         assert ask(model, tools, "What did the policy check find?", report=report).findings
@@ -263,7 +266,7 @@ def test_unknown_finding_id_is_not_reused_across_turns():
 def test_chat_recovers_a_qualitative_answer_and_withholds_an_unsupported_measurement():
     quote = "The model may add words that were never spoken."
     question = "What is the Spanish hallucination rate? If unavailable, quote the general limitation."
-    reference = {"evidence_id": "file:model-card.md", "quote": quote}
+    reference = source_ref("model-card.md")
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
         ModelReply('{"status":"unverified"}'),
@@ -297,7 +300,7 @@ def test_numeric_claim_is_rendered_as_the_verified_qualified_passage():
         ModelReply(json.dumps({
             "status": "answer",
             "parts": [{"text": "It scored 99% on this evaluation.", "citations": [
-                {"evidence_id": "file:model-card.md", "quote": quote},
+                source_ref("model-card.md"),
             ]}],
         })),
         approvals(True),
@@ -314,7 +317,7 @@ def test_mixed_follow_up_displays_supported_prose_and_canonical_finding():
     from thndr_compliance.chat import ChatTurn
 
     report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
-    reference = {"evidence_id": "finding:0", "quote": report.controls[0][2].remediation}
+    reference = {"evidence_id": "finding:0"}
     supported = "This finding does not establish whether known vulnerabilities exist."
     invented = "It establishes that at least one vulnerability is unpatched."
     model = ScriptedModel([
@@ -361,6 +364,9 @@ def test_later_chat_turns_retry_failed_reads_and_reuse_successes():
         def get_readme(self, snapshot):
             return None
 
+        def get_license(self, snapshot):
+            return None
+
         def get_file(self, snapshot, requested_path):
             requests.append((snapshot, requested_path))
             if len(requests) == 1:
@@ -371,7 +377,7 @@ def test_later_chat_turns_retry_failed_reads_and_reuse_successes():
     read = call("read_document", {"path": path})
     ask(ScriptedModel([read, read, ModelReply('{"status":"unverified"}')]), tools, "Which limitation?")
     reply = ModelReply(json.dumps({"status": "answer", "parts": [
-        {"text": quote, "citations": [{"evidence_id": f"file:{path}", "quote": quote}]},
+        {"text": quote, "citations": [source_ref(path)]},
     ]}))
     for _ in range(2):
         answer = ask(ScriptedModel([read, reply, approvals(True)]), tools, "Which limitation?")
@@ -384,7 +390,7 @@ def test_chat_cross_check_sees_qualifier_outside_a_numeric_excerpt():
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
         answer_reply("The model guarantees 99% accuracy.",
-                     {"evidence_id": "file:model-card.md", "quote": "guarantee 99% accuracy"}),
+                     source_ref("model-card.md")),
         approvals(False),
     ])
     with repo_transport(extra_documents={"model-card.md": line}) as transport:
@@ -414,7 +420,7 @@ def test_qualitative_quote_survives_rejection_of_a_broader_absence_claim():
         ModelReply(json.dumps({
             "status": "answer",
             "parts": [{"text": f"{unsupported} {quote}",
-                       "citations": [{"evidence_id": "file:model-card.md", "quote": quote}]}],
+                       "citations": [source_ref("model-card.md", 2)]}],
             "unanswered": ["Spanish hallucination rate"],
         })),
         approvals(True, True),
@@ -440,7 +446,7 @@ def test_requested_fallback_displays_the_whole_qualifying_statement():
             "status": "answer",
             "parts": [{
                 "text": "The model may hallucinate on noisy recordings.",
-                "citations": [{"evidence_id": "file:model-card.md", "quote": fragment}],
+                "citations": [source_ref("model-card.md")],
             }],
             "unanswered": ["Spanish hallucination rate"],
         })),
@@ -459,7 +465,10 @@ def test_quote_fallback_can_use_shared_evidence_when_drafting_stops(draft_fails)
     question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
-        *([GatewayError("The draft request timed out.")] if draft_fails else [call("list_candidate_documents")] * 4),
+        *([GatewayError("The draft request timed out.")] if draft_fails else [
+            call("list_candidate_documents"), call("list_candidate_documents"),
+            ModelReply('{"status":"unverified"}'),
+        ]),
         approvals(True),
     ])
     with repo_transport(extra_documents={"model-card.md": quote}) as transport:
@@ -468,8 +477,8 @@ def test_quote_fallback_can_use_shared_evidence_when_drafting_stops(draft_fails)
 
     assert answer.status == "answer"
     assert quote in answer.text and "could not be verified" in answer.text
-    assert len(tools.activity) == (1 if draft_fails else 4)
-    assert len(model.requests) == (3 if draft_fails else 6)
+    assert len(tools.activity) == (1 if draft_fails else 3)
+    assert len(model.requests) == (3 if draft_fails else 5)
     assert not model.requests[-1][1]
 
 
@@ -479,13 +488,13 @@ def test_saved_documentation_status_does_not_answer_an_unverified_guarantee():
     report = AssessmentResult(SNAPSHOT, (
         ("Model Documentation", "Describes the model", Finding("PASS", "The model card describes the model.")),
     ), ())
-    model = ScriptedModel([ModelReply('{"status":"answer","findings":["finding:0"]}')])
+    model = ScriptedModel([ModelReply('{"status":"answer","findings":["finding:0"]}'), approvals(False)])
     with repo_transport() as transport:
         answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
                      "Does the model card guarantee 99% accuracy?", report=report)
 
     assert "I could not verify the requested guarantee at this commit." in answer.text
-    assert answer.findings[0].status == "PASS"
+    assert not answer.findings
     assert "99%" not in answer.text
 
 
@@ -499,7 +508,7 @@ def test_measurement_verifier_receives_enclosing_heading_and_table_notes(observe
     document = f"{title}\n\n## Accuracy\n\n{caption}\n\n{table}\n\n{note}"
     model = ScriptedModel([
         call("read_document", {"path": path}),
-        answer_reply("Alpha scored 99% accuracy.", {"evidence_id": f"file:{path}", "quote": table}),
+        answer_reply("Alpha scored 99% accuracy.", source_ref(path, 7, 9)),
         approvals(observed),
     ])
     with repo_transport(extra_documents={path: document}) as transport:
@@ -551,7 +560,7 @@ def test_measurement_footnote_is_resolved_across_sections(note, expected):
 
     model = NoteVerifier([
         call("read_document", {"path": path}),
-        answer_reply("Alpha scored 99% accuracy.", {"evidence_id": f"file:{path}", "quote": table}),
+        answer_reply("Alpha scored 99% accuracy.", source_ref(path, 3, 5)),
     ])
     with repo_transport(extra_documents={path: document}) as transport:
         answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "What accuracy did Alpha achieve?")
@@ -593,3 +602,95 @@ def test_qualitative_fallback_can_be_verified_without_successful_chat_repair(has
         assert len(model.requests) == 3
     else:
         assert "Temporary model failure during repair." in answer.text
+
+
+def test_detected_license_terms_are_readable_without_changing_formal_license_status():
+    from thndr_compliance.agent import run_assessment
+
+    wording = "Model weights may be used for research only."
+    with repo_transport(objective=True, extra_documents={"LICENSE": wording},
+                        license_spdx="NOASSERTION") as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        report = run_assessment(github, SNAPSHOT, None, tools=tools)
+        model = ScriptedModel([
+            call("list_candidate_documents"),
+            call("search_repository_evidence", {"query": "model weights research"}),
+            call("read_document", {"path": "LICENSE"}),
+            answer_reply(wording, source_ref("LICENSE")),
+            approvals(True),
+        ])
+        question = "What terms apply to the model weights?"
+        answer = ask(model, tools, question, report=report)
+        listed = json.loads(model.requests[1][0][-1].content)
+        searched = json.loads(model.requests[2][0][-1].content)
+        license_hit = next(source for source in searched["matches"] if source["path"] == "LICENSE")
+        reference = {"evidence_id": license_hit["evidence_id"], "start_line": 1, "end_line": 1}
+        warm_model = ScriptedModel([answer_reply(wording, reference), approvals(True)])
+        warm_answer = ask(warm_model, tools, question, report=report)
+        assert not any(isinstance(message, ToolResult) for message in warm_model.requests[0][0])
+
+    assert "LICENSE" in listed["candidates"]
+    assert warm_answer == answer
+    assert report.controls[1][2].status == "UNKNOWN"
+    assert "LICENSE" not in report.coverage.reviewed
+    assert answer.citations[0].quote == wording
+    assert answer.citations[0].source_url == SNAPSHOT.file_url("LICENSE", line=1)
+
+
+def test_unrelated_panel_is_checked_in_the_same_batch_as_the_answer():
+    from thndr_compliance.assessment import Finding
+
+    quote = "65% of the training data is English audio."
+    report = AssessmentResult(SNAPSHOT, (("Security", "Reporting policy", Finding("FAIL", "No policy.")),), ())
+    draft = json.loads(answer_reply("65% of the training data is English audio.", source_ref("README.md")).content)
+    draft["findings"] = ["finding:0"]
+    model = ScriptedModel([
+        call("read_document", {"path": "README.md"}), ModelReply(json.dumps(draft)), approvals(True, False),
+    ])
+    with repo_transport(extra_documents={"README.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "What does the 65% describe?", report=report)
+
+    assert answer.text == quote
+    assert not answer.findings
+    checks = json.loads(model.requests[-1][0][-1].content)
+    assert checks[1]["finding_relevance"]["control"] == "Security"
+
+
+def test_expired_repair_keeps_verified_excerpt_finding_and_exact_unanswered_topic(monkeypatch):
+    from thndr_compliance.timing import TurnBudget
+
+    elapsed = 0
+    quote = "The model sometimes inserts extra words."
+    question = "What did Security fail on, and what is the Spanish hallucination rate? Quote a general limitation."
+    report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
+
+    class SlowRepair(ScriptedModel):
+        def complete(self, messages, *, tools=()):
+            if not tools and "Use references already shared" in messages[-1].content:
+                nonlocal elapsed
+                elapsed = 91
+            return super().complete(messages, tools=tools)
+
+    monkeypatch.setattr("thndr_compliance.timing.monotonic", lambda: elapsed)
+    draft = {
+        "status": "answer", "findings": ["finding:0"], "unanswered": ["spanish hallucination rate"],
+        "parts": [
+            {"text": quote, "citations": [source_ref("model-card.md")]},
+            {"text": "Unsupported.", "citations": [source_ref("missing.md")]},
+        ],
+    }
+    model = SlowRepair([
+        call("read_document", {"path": "model-card.md"}), ModelReply(json.dumps(draft)), approvals(True),
+        ModelReply('{"status":"unverified"}'),
+    ])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=report,
+                     turn=TurnBudget("chat", 90, started=0))
+
+    assert answer.status == "answer"
+    assert answer.findings[0].control == "Security"
+    assert answer.citations[0].quote == quote
+    assert "I could not verify Spanish hallucination rate at this commit." in answer.text
+    assert "time budget expired" in answer.text

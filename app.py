@@ -2,15 +2,21 @@ from html import escape
 from pathlib import Path
 
 import streamlit as st
+from streamlit.logger import get_logger
 from reportlab.platypus.doctemplate import LayoutError
 
 from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.chat import ChatTurn, ask
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
-from thndr_compliance.llm import GatewayError, model_client_from_env
+from thndr_compliance.llm import (
+    DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, GatewayError, model_client_from_env, turn_budget,
+)
+from thndr_compliance.timing import TurnBudget
 from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
 from thndr_compliance.report_pdf import render_pdf
 
+
+get_logger("thndr_compliance")
 
 TOOL_LABELS = {
     "check_repository_facts": "Check repository facts",
@@ -181,20 +187,33 @@ def _assessment_page(repository_url):
         def show_activity(event):
             _tool_activity_row(progress, event)
 
+        config_error = None
+        try:
+            turn = turn_budget("assessment")
+        except GatewayError as error:
+            turn = TurnBudget("assessment", DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
+            config_error = str(error)
+
         try:
             repository = parse_repository_url(repository_url)
             with open_github_client() as github:
-                tools = _context(github, repository, refresh=not retry)
+                with turn.measure("retrieval"):
+                    tools = _context(github, repository, refresh=not retry)
                 try:
+                    if config_error:
+                        raise GatewayError(config_error)
                     with model_client_from_env() as model:
                         result = run_assessment(github, tools.snapshot, model, tools=tools,
-                                                on_stage=show_stage, on_activity=show_activity)
+                                                on_stage=show_stage, on_activity=show_activity, turn=turn)
                 except GatewayError as error:
                     result = run_assessment(github, tools.snapshot, None, tools=tools,
-                                            on_stage=show_stage, on_activity=show_activity, model_error=str(error))
+                                            on_stage=show_stage, on_activity=show_activity, model_error=str(error),
+                                            turn=turn)
                 st.session_state["assessment_result"] = result
             progress.update(label="Assessment completed", state="complete", expanded=False)
         except (ValueError, GitHubError) as error:
+            turn.record(repository.full_name if isinstance(error, GitHubError) else "invalid", None,
+                        {"assessment": "resolution"})
             progress.update(label="Assessment could not start", state="error", expanded=False)
             st.error(str(error))
 
@@ -209,14 +228,20 @@ def _assessment_page(repository_url):
 
 
 def _submit_question(repository_url, question, *, on_activity):
+    turn = turn_budget("chat")
     repository = parse_repository_url(repository_url)
     with open_github_client() as github:
-        tools = _context(github, repository)
+        try:
+            with turn.measure("retrieval"):
+                tools = _context(github, repository)
+        except GitHubError:
+            turn.record(repository.full_name, None, {"answer": "resolution"})
+            raise
         history = st.session_state.get("chat_history", ())
         activity_start = len(tools.activity)
         answer = ask(
             None, tools, question, report=st.session_state.get("assessment_result"), history=history,
-            on_activity=on_activity, open_model=model_client_from_env,
+            on_activity=on_activity, open_model=model_client_from_env, turn=turn,
         )
         activity = tuple(tools.activity[activity_start:])
         turn = ChatTurn(question, answer.text, answer.citations, activity, answer.findings)
@@ -335,7 +360,7 @@ def _chat_page(repository_url):
                     progress = st.status("Checking repository evidence…", expanded=True)
             try:
                 _submit_question(repository_url, question, on_activity=lambda event: _tool_activity_row(progress, event))
-            except (ValueError, GitHubError) as error:
+            except (ValueError, GitHubError, GatewayError) as error:
                 pending.empty()
                 st.error(str(error))
             else:

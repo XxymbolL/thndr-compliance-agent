@@ -21,6 +21,7 @@ Set `BASE_URL`, `API_KEY`, and `MODEL` in `.env` using a tool-capable model from
 | `anthropic` | Anthropic Messages | `https://api.anthropic.com` |
 
 The app can read public repositories anonymously. Set `GITHUB_TOKEN` to use authenticated GitHub rate limits. Keep credentials in the ignored `.env` or in environment variables.
+Assessments default to a 600-second budget and chat turns to 90 seconds. Set `ASSESSMENT_TIMEOUT_SECONDS` or `CHAT_TIMEOUT_SECONDS` in `.env` to override them. `LLM_TIMEOUT_SECONDS` caps the provider's individual HTTP operations.
 
 ```sh
 python -m streamlit run app.py

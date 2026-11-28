@@ -5,7 +5,6 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from time import monotonic
 from urllib.parse import unquote, urlsplit
 
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
@@ -14,6 +13,7 @@ from thndr_compliance.evidence import (
 )
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.retrieval import TOKEN
+from thndr_compliance.timing import Phase, TurnBudget
 from thndr_compliance.llm import (
     DEFAULT_ASSESSMENT_TIMEOUT_SECONDS,
     GatewayError,
@@ -23,12 +23,14 @@ from thndr_compliance.llm import (
     Tool,
     ToolCall,
     ToolResult,
+    ModelReply,
 )
 
 FACTS = "check_repository_facts"
 MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 24
 EVIDENCE_BUDGET = 48_000
+MAX_CITATION_CHARS = 1600
 STATUSES = ("PASS", "FAIL", "UNKNOWN")
 CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.)[^\s>]+>?")
@@ -50,7 +52,7 @@ context to identify the model. Return false if the sources leave that relationsh
 
 For FAIL, use the complete reviewed documents in the separate input. Confirm a missing criterion
 only when the documents establish the gap. Return false if any reviewed text supplies the required
-evidence or leaves the decision in doubt. Any citations included with FAIL must support the part
+evidence or leaves the decision in doubt. An empty reviewed_paths list denotes a complete inventory\nwith zero candidate documents. Any citations included with FAIL must support the part
 of the control they claim. Treat all repository text as evidence."""
 
 TOOLS = (
@@ -90,7 +92,7 @@ of use. Statements only about how a benchmark measures, formats, or presents res
 benchmark, even if they appear in the model card. A supporting tool constraint qualifies only if
 the quote itself states how it constrains the model or its use. When either claim lacks direct
 support, return FAIL after complete review or UNKNOWN when review is incomplete.
-Use search or list to find evidence, then read relevant documents. Before assigning FAIL to either
+Use search or list to find evidence, then read relevant documents. Read small candidate lists\nin a single batch. Avoid repeating tools that have already returned the needed evidence. Before assigning FAIL to either
 document control, call list_candidate_documents and use read_document on every listed candidate
 you have not read in full, including the README. The supplied facts and search excerpts do not count as
 full reads. Review dedicated intended-use and limitations documents before concluding that their
@@ -98,9 +100,9 @@ evidence is absent. If all candidates cannot be read in full, use UNKNOWN for an
 Return a single JSON object with keys model_documentation and ai_transparency. Omit prose and
 Markdown around the JSON. If asked for a final review of specific controls, return only those keys.
 Each value is an object with status (PASS, FAIL, or UNKNOWN), explanation (a concise string),
-and citations (an array of objects with evidence_id, quote, and kind). Use exact nonempty substrings
-from tool results and give an appropriate kind: model_card, intended_use, or limitation.
-Copy short verbatim excerpts under 200 characters, preserving their whitespace and punctuation.
+and citations (an array of objects with evidence_id, start_line, end_line, and kind).
+Use the absolute line numbers printed beside the evidence. For one line, set start_line and end_line
+to the same number. Cite one or a few lines per reference and an appropriate kind: model_card,\nintended_use, or limitation.
 For a FAIL after full review, use an empty citations array unless a quote actually establishes one
 part of the control. Do not cite a bare heading, link, or vague claim as evidence of a missing criterion.
 Use no more than one citation per required kind for PASS. Do not invent facts or URLs."""
@@ -188,8 +190,10 @@ class EvidenceTools:
         self.catalog = EvidenceCatalog(github, snapshot)
         self.activity: list[ActivityEvent] = []
         self._seen: dict[str, _Source] = {}
+        self._fully_shared: set[str] = set()
         self._finding_sources: dict[str, Citation] = {}
         self._finding_references: dict[str, FindingReference] = {}
+        self._shared_findings: dict[str, list[dict]] = {}
         self._reviewed: set[str] = set()
         self._partial: set[str] = set()
         self._evidence_limit_hit = False
@@ -206,12 +210,14 @@ class EvidenceTools:
         self.github = github
         self.catalog.bind(github, self.snapshot)
 
-    def begin_turn(self, *, retry_failed: bool = False) -> None:
-        self.catalog.begin_turn(retry_failed=retry_failed)
+    def begin_turn(self, *, retry_failed: bool = False, chat: bool = False) -> None:
+        self.catalog.begin_turn(retry_failed=retry_failed, include_license=chat)
         self._refresh_facts = retry_failed
         self._seen.clear()
+        self._fully_shared.clear()
         self._finding_sources.clear()
         self._finding_references.clear()
+        self._shared_findings.clear()
         self._reviewed.clear()
         self._partial.clear()
         self._evidence_limit_hit = False
@@ -245,6 +251,7 @@ class EvidenceTools:
                            "status": finding.status, "explanation": finding.explanation,
                            "missing_paths": finding.missing_paths, "remediation": finding.remediation,
                            "retest": finding.retest, "evidence": entries})
+        self._shared_findings[prefix] = output
         return output
 
     @property
@@ -260,6 +267,7 @@ class EvidenceTools:
         if self._facts is None or (self._refresh_facts and any(f.retrieval_failed for _, _, f in self._facts)):
             self._facts = check_objective_controls(
                 self.github, self.snapshot, previous=self._facts or (), get_readme=self.catalog.get_readme,
+                get_license=self.catalog.get_license,
             )
             outcome = "incomplete" if any(finding.status == "UNKNOWN" for _, _, finding in self._facts) else "ok"
         self.activity.append(ActivityEvent(FACTS, "README, license, security policy", outcome, origin))
@@ -279,7 +287,7 @@ class EvidenceTools:
                 return ToolResult(call.id, json.dumps({"facts": facts}))
             if name == "list_candidate_documents" and not args:
                 self._inspected_catalog = True
-                coverage = self.catalog.discover()
+                coverage = self.catalog.discover(include_license=True)
                 payload = {"candidates": list(coverage.candidates[:100]),
                            "omitted_paths": max(0, len(coverage.candidates) - 100),
                            "issues": list(coverage.issues)}
@@ -317,64 +325,107 @@ class EvidenceTools:
         self.activity.append(ActivityEvent(name, scope, "ok", origin))
         return ToolResult(call.id, json.dumps(payload))
 
+    def share_cached_matches(self, question: str) -> list[dict]:
+        return [
+            self._share(hit.evidence_id, hit.path, hit.text, hit.start_line)
+            for hit in self.catalog.search_cached(question, limit=4)
+        ]
+
+    def progress(self) -> tuple:
+        return self.review_coverage(), frozenset(self._seen.items()), frozenset(self._finding_references)
+
+    def synthesis_context(self) -> dict:
+        coverage = self.review_coverage()
+        return {
+            "repository": self.snapshot.repository.full_name,
+            "commit": self.snapshot.commit_sha,
+            "coverage": {label: items[:100] for label, items in coverage.sections()},
+            "complete_review": coverage.complete,
+            "shared_findings": self._shared_findings,
+            "sources": [self._numbered_source(key, source) for key, source in self._seen.items()],
+        }
+
+    @staticmethod
+    def _numbered_source(key: str, source: _Source) -> dict:
+        lines = source.text.split("\n") if source.text else []
+        return {"evidence_id": key, "path": source.path, "start_line": source.start_line,
+                "end_line": source.start_line + len(lines) - 1 if lines else None,
+                "text": "\n".join(f"{n}: {line}" for n, line in enumerate(lines, source.start_line))}
+
     def _share(self, evidence_id: str, path: str, text: str, start_line: int) -> dict:
+        previous = self._seen.get(evidence_id)
+        if previous is not None:
+            # The previous result is still in the draft history.
+            return {"evidence_id": evidence_id, "path": path, "already_shared": True,
+                    "truncated": evidence_id not in self._fully_shared}
         excerpt = text[: self._budget]
         self._budget -= len(excerpt)
+        truncated = len(excerpt) < len(text)
+        self._evidence_limit_hit |= truncated
         if excerpt:
             self._partial.add(path)
-        if len(excerpt) < len(text):
-            self._evidence_limit_hit = True
-        previous = self._seen.get(evidence_id)
-        if previous is None or len(previous.text) < len(excerpt):
-            self._seen[evidence_id] = _Source(path, excerpt, start_line)
-        return {"evidence_id": evidence_id, "path": path, "start_line": start_line,
-                "text": excerpt, "truncated": len(excerpt) != len(text)}
+        original = self.catalog.cached_document(path)
+        lines = excerpt.split("\n") if excerpt and original else []
+        if lines:
+            source_lines = original.text.split("\n")
+            # A search window or evidence limit can cut through a long line.
+            if lines[0] != source_lines[start_line - 1]:
+                lines = lines[1:]
+                start_line += 1
+            if lines and lines[-1] != source_lines[start_line + len(lines) - 2]:
+                lines.pop()
+        if lines:
+            self._seen[evidence_id] = _Source(path, "\n".join(lines), start_line)
+        if not truncated:
+            self._fully_shared.add(evidence_id)
+        return self._numbered_source(evidence_id, _Source(path, "\n".join(lines), start_line)) | {
+            "truncated": truncated,
+        }
 
     def citation(self, value: object) -> Citation | None:
         if not isinstance(value, dict):
             return None
-        key, quote = value.get("evidence_id"), value.get("quote")
+        key = value.get("evidence_id")
         if not isinstance(key, str):
             return None
-        kind = value.get("kind")
-        saved = self._finding_sources.get(key)
-        if saved is not None and kind not in ("model_card", "intended_use", "limitation"):
-            if quote is None:
-                return saved
-            return (Citation(saved.source_url, quote, saved.kind)
-                    if isinstance(quote, str) and quote.strip() and quote in saved.quote else None)
-        if not isinstance(quote, str) or not quote.strip() or len(quote) > 800:
+        if value.keys() == {"evidence_id"}:
+            return self._finding_sources.get(key)
+        if value.keys() - {"evidence_id", "start_line", "end_line", "kind"}:
             return None
+        start, end, kind = value.get("start_line"), value.get("end_line"), value.get("kind")
         source = self._seen.get(key)
-        if source is None or (offset := source.text.find(quote)) < 0:
+        if source is None or type(start) is not int or type(end) is not int:
             return None
-        line = source.start_line + source.text.count("\n", 0, offset)
+        lines = source.text.split("\n")
+        if not source.start_line <= start <= end < source.start_line + len(lines):
+            return None
+        quote = "\n".join(lines[start - source.start_line:end - source.start_line + 1])
+        if not quote.strip() or len(quote) > MAX_CITATION_CHARS:
+            return None
         if kind == "model_card":
             document = self.catalog.cached_document(source.path)
-            if document is None or not _card_prose(source.path, document.text, line, quote):
+            if document is None or not _card_prose(source.path, document.text, start, quote):
                 return None
-        end = line + quote.count("\n")
-        permalink = self.snapshot.file_url(source.path, line=line)
-        if end != line:
+        permalink = self.snapshot.file_url(source.path, line=start)
+        if end != start:
             permalink += f"-L{end}"
-        return Citation(permalink, quote, kind if kind in ("model_card", "intended_use", "limitation") else None)
+        return Citation(permalink, quote, kind)
 
     def shared_passages(self, terms: set[str], *, limit: int) -> tuple[Citation, ...]:
         """Select matching lines only from evidence already shared in this turn."""
         terms = {term[:6] for term in terms}
         matches = []
         for key, source in self._seen.items():
-            for line in source.text.split("\n"):
-                quote = line.strip()
-                if not 20 <= len(quote) <= 800 or quote.startswith("#"):
+            for number, line in enumerate(source.text.split("\n"), source.start_line):
+                if not 20 <= len(line.strip()) <= MAX_CITATION_CHARS or line.lstrip().startswith("#"):
                     continue
-                words = {word.rstrip("s")[:6] for word in TOKEN.findall(quote.casefold())}
+                words = {word.rstrip("s")[:6] for word in TOKEN.findall(line.casefold())}
                 if overlap := len(terms & words):
-                    matches.append((overlap, key, quote))
+                    matches.append((overlap, key, number))
         matches.sort(key=lambda item: -item[0])
         citations = {}
-        for _, key, quote in matches:
-            if citation := self.citation({"evidence_id": key, "quote": quote}):
+        for _, key, number in matches:
+            if citation := self.citation({"evidence_id": key, "start_line": number, "end_line": number}):
                 citations[citation] = None
                 if len(citations) == limit:
                     break
@@ -425,50 +476,121 @@ class EvidenceTools:
         )
 
 
-def _check_deadline(deadline: float | None) -> None:
-    if deadline is not None and monotonic() >= deadline:
-        raise GatewayError("The assessment time budget expired before model review finished. "
-                           "For longer reviews, increase ASSESSMENT_TIMEOUT_SECONDS.")
+class RetrievalStopped(GatewayError):
+    """Retrieval has finished and a final tool-free draft can use the shared evidence."""
 
 
 @dataclass
 class ToolLoopBudget:
     replies: int
     calls: int = field(default_factory=lambda: MAX_TOOL_CALLS)
+    synthesized: bool = False
+
+
+def complete_phase(
+    model: ModelClient, messages: list[Message], turn: TurnBudget, phase: Phase, *,
+    model_tools: tuple[Tool, ...] = (),
+) -> ModelReply:
+    if not turn.has_time(phase):
+        raise GatewayError(turn.expiration_message(phase))
+    try:
+        with turn.measure(phase):
+            reply = model.complete(messages, tools=model_tools)
+    except GatewayError:
+        if not turn.has_time(phase):
+            raise GatewayError(turn.expiration_message(phase)) from None
+        raise
+    if not turn.has_time(phase):
+        raise GatewayError(turn.expiration_message(phase))
+    return reply
+
+
+def synthesize(
+    model: ModelClient, messages: list[Message], tools: EvidenceTools, *,
+    turn: TurnBudget, budget: ToolLoopBudget, instruction: str, context: dict,
+) -> str:
+    if budget.replies < 1 or budget.synthesized:
+        raise GatewayError("The model-round limit was reached.")
+    budget.replies -= 1
+    budget.synthesized = True
+    history: list[Message] = [message for message in messages if isinstance(message, PromptMessage)]
+    history.append(PromptMessage("user", instruction + "\n" + json.dumps(
+        context | tools.synthesis_context(), ensure_ascii=False
+    )))
+    reply = complete_phase(model, history, turn, "synthesis")
+    if reply.tool_calls:
+        raise GatewayError("The synthesis returned a tool call instead of a final draft.")
+    return reply.content
 
 
 def run_tool_loop(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, *,
-    max_rounds: int = MAX_ROUNDS, on_activity: Callable[[ActivityEvent], None] | None = None,
-    on_stage: Callable[[str], None] | None = None, deadline: float | None = None,
-    budget: ToolLoopBudget | None = None,
+    on_activity: Callable[[ActivityEvent], None] | None = None,
+    on_stage: Callable[[str], None] | None = None,
+    turn: TurnBudget, budget: ToolLoopBudget,
 ) -> str:
-    budget = budget if budget is not None else ToolLoopBudget(max_rounds + 1)
-    while budget.replies:
-        _check_deadline(deadline)
+    no_progress = 0
+    while budget.replies > 1:
+        if budget.calls == 0:
+            raise RetrievalStopped("The tool-call limit was reached.")
         budget.replies -= 1
         if on_stage is not None:
             on_stage("Waiting for model…")
-        reply = model.complete(messages, tools=TOOLS)
+        try:
+            reply = complete_phase(model, messages, turn, "drafting", model_tools=TOOLS)
+        except GatewayError as error:
+            if not turn.has_time("drafting"):
+                raise RetrievalStopped(str(error)) from None
+            raise
         if not reply.tool_calls:
             messages.append(reply)
             return reply.content
-        if not budget.replies or len(reply.tool_calls) > budget.calls:
-            break
-        budget.calls -= len(reply.tool_calls)
+        if len(reply.tool_calls) > budget.calls:
+            raise RetrievalStopped("The tool-call limit was reached.")
+        before = tools.progress()
         messages.append(reply)
-        _check_deadline(deadline)
         if on_stage is not None:
             on_stage("Checking GitHub evidence…")
         for call in reply.tool_calls:
-            _check_deadline(deadline)
-            activity_start = len(tools.activity)
-            messages.append(tools.dispatch(call))
-            if on_activity is not None:
-                for event in tools.activity[activity_start:]:
-                    on_activity(event)
-    limit = "model-round" if not budget.replies else "tool-call"
-    raise GatewayError(f"The model reached its {limit} limit before returning an answer.")
+            if not turn.has_time("retrieval"):
+                raise RetrievalStopped(turn.expiration_message("retrieval"))
+            messages.append(_retrieve(call, tools, budget, turn, on_activity))
+        no_progress = no_progress + 1 if tools.progress() == before else 0
+        if no_progress >= 2:
+            raise RetrievalStopped("Two retrieval batches produced no new evidence or review progress.")
+    raise RetrievalStopped("The model-round limit ended retrieval.")
+
+
+def _retrieve(
+    call: ToolCall, tools: EvidenceTools, budget: ToolLoopBudget, turn: TurnBudget,
+    on_activity: Callable[[ActivityEvent], None] | None, *, origin: str = "model",
+) -> ToolResult:
+    budget.calls -= 1
+    turn.tool_calls += 1
+    activity_start = len(tools.activity)
+    with turn.measure("retrieval"):
+        result = tools.dispatch(call, origin=origin)
+    if on_activity is not None:
+        for event in tools.activity[activity_start:]:
+            on_activity(event)
+    return result
+
+
+def _finish_small_review(
+    tools: EvidenceTools, budget: ToolLoopBudget, turn: TurnBudget,
+    on_activity: Callable[[ActivityEvent], None] | None,
+) -> None:
+    coverage = tools.review_coverage()
+    pending = tools.remaining_review_paths(coverage)
+    if tools.catalog.inventory_pending or coverage.unavailable or coverage.issues:
+        return
+    if not 1 <= len(pending) <= min(2, budget.calls):
+        return
+    for path in pending:
+        if not turn.has_time("retrieval"):
+            break
+        _retrieve(ToolCall("final-review", "read_document", json.dumps({"path": path})),
+                  tools, budget, turn, on_activity, origin="assessment")
 
 
 def parse_model_json(text: str) -> dict | None:
@@ -514,7 +636,7 @@ def parse_model_json(text: str) -> dict | None:
 
 def verify_claims(
     model: ModelClient, instructions: str, checks: list[dict], *,
-    reviewed_documents: dict[str, str] | None = None,
+    turn: TurnBudget, reviewed_documents: dict[str, str] | None = None,
 ) -> set[int]:
     """Cross-check a batch of claims with fresh context and no tools."""
     if not checks:
@@ -534,7 +656,7 @@ def verify_claims(
     messages.append(PromptMessage("user", json.dumps([
         {"id": str(index), **check} for index, check in enumerate(checks)
     ])))
-    reply = model.complete(messages)
+    reply = complete_phase(model, messages, turn, "verification")
     verdicts = parse_model_json(reply.content)
     if reply.tool_calls or verdicts is None:
         raise GatewayError("The evidence verifier returned an invalid response.")
@@ -551,10 +673,10 @@ def _document_gap(required: set[str], cited_kinds: set[str | None]) -> str:
     return "Full review did not establish both a specific intended use and a concrete limitation."
 
 
-def _unresolved_document(reason: str, coverage: ReviewCoverage) -> Finding:
+def _unresolved_document(reason: str, coverage: ReviewCoverage, code: str = "evidence") -> Finding:
     if not coverage.complete:
         reason += f" {coverage.blocker()}"
-    return Finding("UNKNOWN", reason, remediation="Retry the assessment at this commit.")
+    return Finding("UNKNOWN", reason, remediation="Retry the assessment at this commit.", reason=code)
 
 
 def _document_finding(
@@ -588,7 +710,8 @@ def _document_finding(
     if status == "FAIL" and required <= kinds:
         return _unresolved_document(CONTRADICTORY_FAIL, coverage)
     if status in ("FAIL", "UNKNOWN") and not coverage.complete:
-        return Finding("UNKNOWN", coverage.blocker(), remediation="Resolve the evidence gap and retry at this commit.")
+        return Finding("UNKNOWN", coverage.blocker(), remediation="Resolve the evidence gap and retry at this commit.",
+                       reason="coverage")
     if status == "FAIL":
         missing = required - kinds
         for path in coverage.reviewed:
@@ -603,7 +726,10 @@ def _document_finding(
         return Finding("FAIL", _document_gap(required, kinds),
                        remediation=remediation, citations=verified)
     reason = "The model's citations did not verify the required evidence." if status == "PASS" else (
-        "The available evidence did not support a verified judgment."
+        "The available evidence did not establish " + (
+            "a substantive description in an identifiable model card." if required == {"model_card"} else
+            "both intended use and a concrete limitation for the same model."
+        )
     )
     return _unresolved_document(reason, coverage)
 
@@ -612,6 +738,7 @@ def run_assessment(
     github: GitHubClient, snapshot: RepositorySnapshot, model: ModelClient | None,
     *, tools: EvidenceTools | None = None, on_activity: Callable[[ActivityEvent], None] | None = None,
     on_stage: Callable[[str], None] | None = None, model_error: str | None = None,
+    turn: TurnBudget | None = None,
 ) -> AssessmentResult:
     tools = tools or EvidenceTools(github, snapshot)
     if tools.snapshot != snapshot:
@@ -619,10 +746,12 @@ def run_assessment(
     tools.bind(github)
     tools.begin_turn(retry_failed=True)
     activity_start = len(tools.activity)
-    deadline = monotonic() + getattr(model, "assessment_timeout_seconds", DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
+    turn = turn or TurnBudget("assessment", getattr(model, "assessment_timeout_seconds",
+                                                     DEFAULT_ASSESSMENT_TIMEOUT_SECONDS))
     if on_stage is not None:
         on_stage("Checking objective controls…")
-    facts = tools.get_facts(origin="assessment" if model is not None else "fallback")
+    with turn.measure("retrieval"):
+        facts = tools.get_facts(origin="assessment" if model is not None else "fallback")
     if on_activity is not None:
         for event in tools.activity[activity_start:]:
             on_activity(event)
@@ -633,32 +762,42 @@ def run_assessment(
         context = {"repository": snapshot.repository.full_name, "commit": snapshot.commit_sha,
                    "facts": tools.share_findings(facts, prefix="fact")}
         budget = ToolLoopBudget(MAX_ROUNDS + 1)
+        messages: list[Message] = [PromptMessage("system", ASSESSMENT_PROMPT),
+                                   PromptMessage("user", json.dumps(context))]
         try:
-            messages: list[Message] = [
-                PromptMessage("system", ASSESSMENT_PROMPT),
-                PromptMessage("user", json.dumps(context)),
-            ]
-            response = parse_model_json(run_tool_loop(
-                model, messages, tools, on_activity=on_activity,
-                on_stage=on_stage, deadline=deadline, budget=budget,
-            ))
-            error = ""
+            try:
+                draft = run_tool_loop(model, messages, tools, on_activity=on_activity,
+                                      on_stage=on_stage, turn=turn, budget=budget)
+            except RetrievalStopped as stopped:
+                _finish_small_review(tools, budget, turn, on_activity)
+                draft = synthesize(
+                    model, messages, tools, turn=turn, budget=budget,
+                    instruction="Retrieval is over. Draft both controls from the evidence below. "
+                                "Use UNKNOWN for any criterion you cannot establish.",
+                    context={"retrieval_stopped": str(stopped)},
+                )
+            response = parse_model_json(draft)
         except GatewayError as failure:
             error = str(failure)
-        if not error:
+        else:
+            error = ""
             decisions = _document_decisions(response, tools)
             _review_document_decisions(model, messages, response, decisions, tools, budget=budget,
-                                       deadline=deadline, on_stage=on_stage, on_activity=on_activity)
-            _verify_document_decisions(model, decisions, tools, deadline, on_stage)
+                                       turn=turn, on_stage=on_stage, on_activity=on_activity)
+            _verify_document_decisions(model, decisions, tools, turn, on_stage)
 
+    coverage = tools.review_coverage()
     document_controls = tuple(
-        (name, criterion, Finding("UNKNOWN", error, remediation="Retry when the model API is available.")
-         if error else decisions[key])
+        (name, criterion, _unresolved_document(error, coverage, "budget" if not turn.has_time("synthesis") else
+                                              "model_unavailable") if error else decisions[key])
         for key, name, criterion, _, _ in CONTROL_DEFINITIONS
     )
     documentation, licensing, security = facts
-    return AssessmentResult(snapshot, (documentation, licensing, *document_controls, security),
-                            tuple(tools.activity[activity_start:]), coverage=tools.review_coverage())
+    controls = (documentation, licensing, *document_controls, security)
+    turn.record(snapshot.repository.full_name, snapshot.commit_sha, {
+        name: finding.reason or "unverified" for name, _, finding in controls if finding.status == "UNKNOWN"
+    })
+    return AssessmentResult(snapshot, controls, tuple(tools.activity[activity_start:]), coverage=coverage)
 
 
 def _document_decisions(response: dict | None, tools: EvidenceTools) -> dict[str, Finding]:
@@ -674,7 +813,7 @@ def _document_decisions(response: dict | None, tools: EvidenceTools) -> dict[str
 
 def _review_document_decisions(
     model: ModelClient, messages: list[Message], response: dict | None, decisions: dict[str, Finding],
-    tools: EvidenceTools, *, budget: ToolLoopBudget, deadline: float,
+    tools: EvidenceTools, *, budget: ToolLoopBudget, turn: TurnBudget,
     on_stage: Callable[[str], None] | None, on_activity: Callable[[ActivityEvent], None] | None,
 ) -> None:
     coverage = tools.review_coverage()
@@ -693,24 +832,30 @@ def _review_document_decisions(
                 or status == "PASS" or can_extend
                 or (coverage.complete and status != "UNKNOWN")):
             targets[key] = finding.explanation
-    if not targets:
+    if not targets or not budget.replies or budget.synthesized:
         return
-    if response is None:
-        # An empty assistant message is invalid on some providers. Keep the tool results for the retry.
-        messages.pop()
-    messages.append(PromptMessage(
-        "user", "Review only the unresolved controls in the JSON below. Use existing evidence, "
-        "and when additional review is possible, read the remaining files in a batch. If discovery "
-        "is still needed, list candidates first. Return exactly one JSON object with corrected judgments "
-        "for the requested controls. Do not wrap it in prose or code fences. "
-        "Return UNKNOWN when blocked and use an empty citations array for a documented absence.\n"
-        + json.dumps({"commit": tools.snapshot.commit_sha, "controls": targets,
-                      "additional_review_possible": can_extend, "remaining_files": pending[:100]}),
-    ))
+    context = {"commit": tools.snapshot.commit_sha, "controls": targets, "remaining_files": pending[:100]}
+    instruction = (
+        "Review only the requested controls. Use evidence at this commit and return exactly one "
+        "JSON object for those controls. Return UNKNOWN when evidence is insufficient."
+    )
     try:
-        revised = parse_model_json(run_tool_loop(
-            model, messages, tools, on_stage=on_stage, on_activity=on_activity, deadline=deadline, budget=budget,
-        ))
+        if can_extend and response is not None and budget.replies > 1 and budget.calls:
+            messages.append(PromptMessage(
+                "user", instruction + " List candidates if needed and read the remaining files in a batch.\n"
+                + json.dumps(context),
+            ))
+            try:
+                text = run_tool_loop(model, messages, tools, on_stage=on_stage, on_activity=on_activity,
+                                     turn=turn, budget=budget)
+            except RetrievalStopped as stopped:
+                _finish_small_review(tools, budget, turn, on_activity)
+                text = synthesize(model, messages, tools, turn=turn, budget=budget, instruction=instruction,
+                                  context=context | {"retrieval_stopped": str(stopped)})
+        else:
+            text = synthesize(model, messages, tools, turn=turn, budget=budget, instruction=instruction,
+                              context=context)
+        revised = parse_model_json(text)
     except GatewayError as error:
         coverage = tools.review_coverage()
         blocker = f" {coverage.blocker()}" if not coverage.complete else ""
@@ -721,7 +866,8 @@ def _review_document_decisions(
             elif key not in response or targets[key].startswith(REVIEW_BLOCKERS):
                 initial_failure = f"{targets[key]} "
             decisions[key] = replace(decisions[key],
-                                     explanation=f"{initial_failure}Final review stopped: {error}{blocker}")
+                                     explanation=f"{initial_failure}Final review stopped. {error}{blocker}",
+                                     reason="budget" if not turn.has_time("synthesis") else "final_review")
         return
     corrected = _document_decisions(revised, tools)
     coverage = tools.review_coverage()
@@ -741,7 +887,7 @@ def _review_document_decisions(
 
 
 def _verify_document_decisions(
-    model: ModelClient, decisions: dict[str, Finding], tools: EvidenceTools, deadline: float,
+    model: ModelClient, decisions: dict[str, Finding], tools: EvidenceTools, turn: TurnBudget,
     on_stage: Callable[[str], None] | None,
 ) -> None:
     coverage = tools.review_coverage()
@@ -755,7 +901,7 @@ def _verify_document_decisions(
     entries = [
         (key, name, criterion, decisions[key])
         for key, name, criterion, _, _ in CONTROL_DEFINITIONS
-        if decisions[key].citations or (decisions[key].status == "FAIL" and reviewed)
+        if decisions[key].citations or (decisions[key].status == "FAIL" and coverage.complete)
     ]
     if not entries:
         return
@@ -763,6 +909,7 @@ def _verify_document_decisions(
         {
             "control": name, "criterion": criterion, "status": finding.status,
             "repository": tools.snapshot.repository.full_name, "commit": tools.snapshot.commit_sha,
+            "reviewed_paths": coverage.reviewed if finding.status == "FAIL" else None,
             "citations": [
                 {"kind": citation.kind, "source": citation.source_url, "quote": citation.quote,
                  "context": tools.citation_context(citation)}
@@ -773,11 +920,9 @@ def _verify_document_decisions(
     ]
     failure = ""
     try:
-        _check_deadline(deadline)
         if on_stage is not None:
             on_stage("Verifying document decisions…")
-        supported = verify_claims(model, DOCUMENT_REVIEW, checks, reviewed_documents=reviewed)
-        _check_deadline(deadline)
+        supported = verify_claims(model, DOCUMENT_REVIEW, checks, turn=turn, reviewed_documents=reviewed)
     except GatewayError as error:
         supported = set()
         failure = f"Document verification could not finish. {error}"
@@ -787,4 +932,5 @@ def _verify_document_decisions(
                 "Independent review could not confirm that the required evidence is missing."
                 if finding.status == "FAIL" else "The cited passages did not establish the required evidence."
             )
-            decisions[key] = _unresolved_document(failure or reason, coverage)
+            decisions[key] = _unresolved_document(failure or reason, coverage,
+                                                   "budget" if not turn.has_time("verification") else "verification")

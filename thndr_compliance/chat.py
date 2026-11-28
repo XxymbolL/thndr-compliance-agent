@@ -133,11 +133,13 @@ def _answer_parts(draft: ChatDraft, tools: EvidenceTools) -> list[_AnswerPart | 
 
 
 def _verify(
-    model: AgentRuntime, draft: ChatDraft, tools: EvidenceTools, context: dict, turn: TurnBudget,
+    model: AgentRuntime, draft: ChatDraft, parts: list[_AnswerPart | None], tools: EvidenceTools,
+    context: dict, turn: TurnBudget,
 ) -> ChatAnswer:
     if draft.status == "out_of_scope":
         return ChatAnswer("out_of_scope", SCOPE_LIMIT, coverage="out_of_scope")
-    parts = _answer_parts(draft, tools) if draft.status == "answer" else []
+    if draft.status != "answer":
+        parts = []
     checks = [
         {"index": index, "claim": part.text, "findings": [asdict(finding) for finding in part.findings],
          "sources": [{"quote": source.quote, "context": tools.citation_context(source)}
@@ -228,8 +230,9 @@ def ask(
             except GatewayError as error:
                 failure = error
                 draft = None
+            parts = _answer_parts(draft, tools) if draft is not None else []
             needs_recovery = draft is None or (
-                draft.status != "out_of_scope" and not draft.unanswered and not any(_answer_parts(draft, tools))
+                draft.status != "out_of_scope" and not draft.unanswered and not any(parts)
             )
             if needs_recovery and tools.has_shared_evidence and turn.has_time("synthesis"):
                 draft = runtime.run(
@@ -237,9 +240,10 @@ def ask(
                     json.dumps(context | tools.synthesis_context()), ChatDraft, turn=turn, phase="synthesis",
                     request_limit=2, validate=validate_draft,
                 )
+                parts = _answer_parts(draft, tools)
             if draft is None:
                 raise failure or GatewayError("The model did not return an answer.")
-            answer = _verify(runtime, draft, tools, context, turn)
+            answer = _verify(runtime, draft, parts, tools, context, turn)
     except GatewayError as error:
         answer = ChatAnswer(
             "unverified", f"{NO_VERIFIED_ANSWER} {error}",

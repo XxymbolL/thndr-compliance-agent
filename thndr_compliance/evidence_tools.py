@@ -263,12 +263,15 @@ class EvidenceTools:
         return self._share_search_hits(self.catalog.search_cached(question, limit=4))
 
     def assessment_recovery_sources(self) -> list[dict]:
-        reviewed = {source.path for source in self._turn.sources.values() if source.complete_document}
+        reviewed = self.reviewed_documents()
         return [
             self._numbered_source(key, source)
             for key, source in self._turn.sources.items()
             if source.text and (source.path not in reviewed or source.complete_document)
         ]
+
+    def reviewed_documents(self) -> dict[str, str]:
+        return {source.path: source.text for source in self._turn.sources.values() if source.complete_document}
 
     def synthesis_context(self) -> dict:
         coverage = self.review_coverage()
@@ -357,7 +360,7 @@ class EvidenceTools:
 
     def review_coverage(self) -> ReviewCoverage:
         coverage = self.catalog.coverage()
-        reviewed = {source.path for source in self._turn.sources.values() if source.complete_document}
+        reviewed = self.reviewed_documents().keys()
         exposed = {source.path for source in self._turn.sources.values() if source.text}
         issues = list(coverage.issues)
         if not self._turn.inspected_catalog:

@@ -203,16 +203,10 @@ def _assessment_page(repository_url):
             with open_github_client() as github:
                 with turn.measure("retrieval"):
                     tools = _context(github, repository, refresh=not retry)
-                try:
-                    if config_error:
-                        raise GatewayError(config_error)
-                    with agent_runtime_from_env() as model:
-                        result = run_assessment(github, tools.snapshot, model, tools=tools,
-                                                on_stage=show_stage, on_activity=show_activity, turn=turn)
-                except GatewayError as error:
-                    result = run_assessment(github, tools.snapshot, None, tools=tools,
-                                            on_stage=show_stage, on_activity=show_activity, model_error=str(error),
-                                            turn=turn)
+                result = run_assessment(
+                    github, tools.snapshot, tools=tools, open_model=agent_runtime_from_env,
+                    on_stage=show_stage, on_activity=show_activity, model_error=config_error, turn=turn,
+                )
                 st.session_state["assessment_result"] = result
             progress.update(label="Assessment completed", state="complete", expanded=False)
         except (ValueError, GitHubError) as error:

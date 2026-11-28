@@ -66,6 +66,7 @@ def test_documentation_control_status(http_status, text, encoding, expected_stat
 
 def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     from thndr_compliance import report_pdf
+    from thndr_compliance.runtime import GatewayError
 
     pdf_runs = []
     original_render = report_pdf.render_pdf
@@ -81,9 +82,8 @@ def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
         with github_fixture() as transport:
             yield GitHubClient(transport)
 
-    @contextmanager
     def offline_model():
-        yield None
+        raise GatewayError("Missing LLM configuration: API_KEY.")
 
     monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github_client)
     monkeypatch.setattr("thndr_compliance.runtime.agent_runtime_from_env", offline_model)

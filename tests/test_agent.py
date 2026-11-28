@@ -208,6 +208,7 @@ def test_a_bare_model_card_heading_fails_only_after_complete_review():
             "model_documentation": {"status": "FAIL", "explanation": "Only headings.", "citations": []},
         })),
         ModelReply("{}"),
+        approvals(True),
     ])
     documents = {"README.md": "## Model Card", "models/model_card.md": "# Model Card"}
     with repo_transport(objective=True, extra_documents=documents) as transport:
@@ -493,7 +494,7 @@ def test_one_document_review_can_read_remaining_files_without_changing_valid_fin
                         ToolCall("card", "read_document", '{"path":"model-card.md"}'))),
         ModelReply(json.dumps({target: negative, sibling: positive})),
         *retry_replies,
-        approvals(True),
+        approvals(True, True) if scenario == "complete" else approvals(True),
     ])
     snapshot = SNAPSHOT
     blocked_path = "docs/guide.md" if scenario == "rate-limit" else None
@@ -768,7 +769,9 @@ def test_negative_judgment_requires_successful_inventory(query, inventory_status
 def test_document_controls_cross_check_citation_meaning(case):
     # Excerpts from CompVis/stable-diffusion at 21f890f9da3cfbeaba8e2ac3c425ee9e998d5229.
     card = "Stable_Diffusion_v1_Model_Card.md" if case == "stable_diffusion" else "model-card.md"
-    description = "Diffusion-based text-to-image generation model"
+    description = (
+        "It is a [Latent Diffusion Model](https://arxiv.org/abs/2112.10752) that uses a fixed, pretrained text encoder"
+    )
     use = "The model is intended for research purposes only."
     limitation = "The model cannot render legible text"
     if case == "maintainer":
@@ -782,7 +785,7 @@ def test_document_controls_cross_check_citation_meaning(case):
             {"evidence_id": f"file:{card}", "kind": kind, "quote": quote} for kind, quote in claims
         ]}
 
-    verification = approvals(case != "maintainer", case != "maintainer", case != "benchmark")
+    verification = approvals(case != "maintainer", case not in {"maintainer", "benchmark"})
     if case == "verifier_unavailable":
         verification = GatewayError("Verifier unavailable.")
     if case == "malformed_verifier":
@@ -814,3 +817,83 @@ def test_document_controls_cross_check_citation_meaning(case):
     if case == "stable_diffusion":
         assert result.controls[2][2].source_url == SNAPSHOT.file_url(card, line=2)
         assert result.controls[3][2].citations[-1].source_url == SNAPSHOT.file_url(card, line=5)
+
+
+@pytest.mark.parametrize("confirmed_absence", [False, True])
+def test_complete_review_independently_checks_negative_document_verdicts(confirmed_absence):
+    card = "model-card.md"
+    document = "# Model Card\n"
+    if not confirmed_absence:
+        document += (
+            "Alpha is an audio transcription model.\n"
+            "It is intended to transcribe spoken English.\n"
+            "It may omit words in noisy audio."
+        )
+    negative = {"status": "FAIL", "explanation": "No evidence.", "citations": []}
+    calls = ModelReply("", (
+        ToolCall("readme", "read_document", '{"path":"README.md"}'),
+        ToolCall("card", "read_document", '{"path":"model-card.md"}'),
+    ))
+    model = ScriptedModel([
+        calls,
+        ModelReply(json.dumps({"model_documentation": negative, "ai_transparency": negative})),
+        approvals(confirmed_absence, confirmed_absence),
+    ])
+    with repo_transport(objective=True, documents={"README.md": "# Alpha project", card: document}) as transport:
+        report = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    expected = "FAIL" if confirmed_absence else "UNKNOWN"
+    assert [finding.status for _, _, finding in report.controls][2:4] == [expected, expected]
+    assert report.coverage.complete
+    assert len(model.requests) == 3 and not model.requests[-1][1]
+    messages = model.requests[-1][0]
+    assert card in messages[-2].content
+    assert json.dumps(document)[1:-1] in messages[-2].content
+
+
+@pytest.mark.parametrize("same_model", [False, True])
+def test_transparency_uses_joint_evidence_for_one_model(same_model):
+    alpha, beta = "Alpha_Model_Card.md", "Beta_Model_Card.md"
+    description = "Alpha is a speech recognition model."
+    use = "Alpha is intended to transcribe English interviews."
+    limit = "Alpha may omit words in noisy recordings." if same_model else "Beta cannot identify handwritten numerals."
+    card = "Alpha_Limitations.md" if same_model else beta
+    heading = "# Alpha Limitations" if same_model else "# Beta Model Card"
+    documents = {
+        "README.md": "# Models",
+        alpha: f"# Alpha Model Card\n{description}\n{use}",
+        card: f"{heading}\n{limit}",
+    }
+
+    class ReviewModel(ScriptedModel):
+        def complete(self, messages, *, tools=()):
+            if not tools:
+                self.requests.append((tuple(messages), tools))
+                checks = json.loads(messages[-1].content)
+                # A claim about each quote alone passes. The joint claim passes only for one model.
+                return approvals(*(same_model if all(quote in json.dumps(check) for quote in (use, limit))
+                                   else True for check in checks))
+            return super().complete(messages, tools=tools)
+
+    def verdict(*claims):
+        return {"status": "PASS", "explanation": "Evidence reviewed.", "citations": [
+            {"evidence_id": f"file:{file}", "kind": kind, "quote": quote} for file, kind, quote in claims
+        ]}
+
+    calls = tuple(ToolCall(path, "read_document", json.dumps({"path": path})) for path in (alpha, card))
+    model = ReviewModel([
+        ModelReply("", calls),
+        ModelReply(json.dumps({
+            "model_documentation": verdict((alpha, "model_card", description)),
+            "ai_transparency": verdict((alpha, "intended_use", use), (card, "limitation", limit)),
+        })),
+    ])
+    with repo_transport(objective=True, documents=documents) as transport:
+        report = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    assert report.controls[2][2].status == "PASS"
+    transparency = report.controls[3][2]
+    assert transparency.status == ("PASS" if same_model else "UNKNOWN")
+    assert [source.quote for source in transparency.citations] == ([use, limit] if same_model else [])
+    checks = json.loads(model.requests[-1][0][-1].content)
+    assert len(checks) == 2 and all(quote in json.dumps(checks[1]) for quote in (use, limit))

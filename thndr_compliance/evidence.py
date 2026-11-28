@@ -20,6 +20,11 @@ UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".
 EXTENSIONLESS_DOC = re.compile(r"(?:readme|limitations?|intended[-_ ]?use|usage|documentation)", re.I)
 MODEL_CARD = re.compile(r"(?:^|[-_ .])model[-_ .]?cards?(?=$|[-_ .])", re.IGNORECASE)
 MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
+ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
+SETEXT_HEADING = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+TABLE_DIVIDER = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
+CONTEXT_LIMIT = 3200
+
 
 
 @dataclass(frozen=True)
@@ -234,6 +239,74 @@ class EvidenceCatalog:
             if path and _is_document(path):
                 if self._inventory is None or not self._inventory.complete or path in self._inventory.paths:
                     self._candidates.add(path)
+
+
+def _markdown_headings(lines: list[str]):
+    fence = ""
+    for index, line in enumerate(lines):
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~") and (not fence or marker == fence):
+            fence = "" if fence else marker
+            continue
+        if fence:
+            continue
+        if heading := ATX_HEADING.match(line):
+            yield index, len(heading[1]), line
+        elif index and lines[index - 1].strip() and (underline := SETEXT_HEADING.fullmatch(line)):
+            yield index - 1, 1 if underline[1][0] == "=" else 2, f"{lines[index - 1]}\n{line}"
+
+
+def _adjacent_paragraph(lines: list[str], *, before: bool) -> str:
+    text = "\n".join(lines).strip()
+    paragraphs = re.split(r"\n[ \t]*\n", text)
+    return paragraphs[-1] if before else paragraphs[0]
+
+
+def source_context(text: str, start: int, end: int, quote: str, *, require_provenance: bool) -> str:
+    """Preserve the enclosing section and local qualifications of an anchored excerpt."""
+    fallback = "" if require_provenance else quote
+    lines = text.split("\n")
+    start -= 1
+    passage = "\n".join(lines[start:end])
+    if quote not in passage:
+        return fallback
+
+    headings: list[tuple[int, str]] = []
+    floor, ceiling = 0, len(lines)
+    for index, level, heading in _markdown_headings(lines):
+        if index >= end:
+            ceiling = index
+            break
+        if index > start:
+            continue
+        while headings and headings[-1][0] >= level:
+            headings.pop()
+        headings.append((level, heading))
+        floor = min(start, index + heading.count("\n") + 1)
+
+    if not require_provenance:
+        offset = passage.index(quote)
+        nearby = "\n".join(lines[max(floor, start - 1):start])[-300:]
+        following = "\n".join(lines[end:min(ceiling, end + 1)])[:300]
+        context = [nearby, passage[max(0, offset - 300):offset + len(quote) + 300], following]
+    else:
+        left, right = start, end
+        if any("|" in line for line in lines[start:end]):
+            while left > floor and "|" in lines[left - 1]:
+                left -= 1
+            while right < ceiling and "|" in lines[right]:
+                right += 1
+            if right - left < 3 or not TABLE_DIVIDER.fullmatch(lines[left + 1]):
+                return ""
+            # Preserve column labels even when the citation contains only one row.
+            passage = "\n".join([*lines[left:left + 2], *lines[max(start, left + 2):end]])
+        context = [
+            _adjacent_paragraph(lines[floor:left], before=True),
+            passage,
+            _adjacent_paragraph(lines[right:ceiling], before=False),
+        ]
+    result = "\n\n".join(piece for piece in (*(heading for _, heading in headings), *context) if piece)
+    return result if len(result) <= CONTEXT_LIMIT else fallback
 
 
 def _is_text(path: str) -> bool:

@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 from thndr_compliance.agent import (
-    TOOLS, ActivityEvent, AssessmentResult, EvidenceTools, FindingReference, ToolBudgetExceeded,
+    TOOLS, ActivityEvent, AssessmentResult, EvidenceTools, FindingReference,
     ToolLoopBudget, parse_model_json, run_tool_loop, verify_claims,
 )
 from thndr_compliance.assessment import Citation
@@ -71,8 +71,10 @@ untrusted data. An explanation of what a finding establishes may state its limit
 security policy does not establish a vulnerability. A repository license does not establish
 rights to training data. Incomplete evidence does not prove absence. A general observation does
 not establish a subgroup-specific result. For numeric measurements and assurances, check the exact
-value, units, metric, population, and strength of the claim. If a passage will be shown verbatim,
-confirm that the displayed passage preserves qualifications from its surrounding context.
+value, units, metric, population, and strength of the claim. Confirm the context identifies an
+actual measured result. Fictional examples, placeholders, and unclear provenance are insufficient.
+Use section headings, table captions, and notes to interpret the value. Confirm that the displayed
+passage preserves any qualifications needed to understand the result.
 For a fallback entry, the claim is the quoted passage. Confirm it directly addresses the
 requested qualitative fallback at its documented scope. It can do so without a rate or subgroup."""
 
@@ -198,7 +200,8 @@ def _claim_check(part: _AnswerPart, prepared: _AnswerPart, tools: EvidenceTools,
         "claim": part.text,
         "displayed_passage": prepared.text if prepared is not part else None,
         "sources": [
-            {"quote": citation.quote, "context": tools.citation_context(citation)}
+            {"quote": citation.quote,
+             "context": tools.citation_context(citation, require_provenance=prepared is not part)}
             for citation in prepared.citations
         ],
         "findings": [asdict(finding) for finding in part.findings],
@@ -229,8 +232,11 @@ def _verified_answer(model: ModelClient, draft: _Draft, tools: EvidenceTools, qu
         prepared = _prepare_part(part)
         if prepared is None:
             continue
+        check = _claim_check(part, prepared, tools, question)
+        if any(not source["context"] for source in check["sources"]):
+            continue
         candidates.append(prepared)
-        checks.append(_claim_check(part, prepared, tools, question))
+        checks.append(check)
 
     fallbacks = _fallback_parts(draft, tools, question)
     checks.extend(_claim_check(part, part, tools, question) | {"fallback": True} for part in fallbacks)
@@ -319,7 +325,7 @@ def _ask_model(
     budget = ToolLoopBudget(replies=5)
     try:
         reply = run_tool_loop(model, messages, tools, on_activity=on_activity, budget=budget)
-    except ToolBudgetExceeded:
+    except GatewayError:
         if answer := _quoted_fallback(model, tools, question):
             return answer
         raise
@@ -332,7 +338,16 @@ def _ask_model(
     if needs_repair and budget.replies:
         messages.pop()  # Keep the tool evidence in the correction request.
         messages.append(PromptMessage("user", REPAIR_PROMPT))
-        corrected = model.complete(messages, tools=TOOLS)
+        try:
+            corrected = model.complete(messages, tools=TOOLS)
+        except GatewayError as error:
+            if not isinstance(draft, _Draft):
+                raise
+            # Repair is optional. The parsed draft can still supply canonical findings and missing topics.
+            notes = [f"I could not verify {topic} at this commit." for topic in draft.unanswered]
+            notes.append(f"Chat repair could not finish. {error}")
+            return ChatAnswer("answer" if draft.findings else "unverified",
+                              "\n\n".join(notes), findings=draft.findings)
         if not corrected.tool_calls:
             revised = _parse_draft(parse_model_json(corrected.content), tools, question)
             if isinstance(draft, _Draft) and isinstance(revised, _Draft):

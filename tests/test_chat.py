@@ -450,12 +450,13 @@ def test_requested_fallback_displays_the_whole_qualifying_statement():
     assert [source.quote for source in answer.citations] == [passage]
 
 
-def test_quote_fallback_can_use_shared_evidence_when_tool_rounds_run_out():
+@pytest.mark.parametrize("draft_fails", [False, True])
+def test_quote_fallback_can_use_shared_evidence_when_drafting_stops(draft_fails):
     quote = "The model may hallucinate and include words that were never spoken."
     question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
-        *([call("list_candidate_documents")] * 4),
+        *([GatewayError("The draft request timed out.")] if draft_fails else [call("list_candidate_documents")] * 4),
         approvals(True),
     ])
     with repo_transport(extra_documents={"model-card.md": quote}) as transport:
@@ -464,8 +465,9 @@ def test_quote_fallback_can_use_shared_evidence_when_tool_rounds_run_out():
 
     assert answer.status == "answer"
     assert quote in answer.text and "could not be verified" in answer.text
-    assert len(tools.activity) == 4
-    assert len(model.requests) == 6 and not model.requests[-1][1]
+    assert len(tools.activity) == (1 if draft_fails else 4)
+    assert len(model.requests) == (3 if draft_fails else 6)
+    assert not model.requests[-1][1]
 
 
 def test_saved_documentation_status_does_not_answer_an_unverified_guarantee():
@@ -482,3 +484,43 @@ def test_saved_documentation_status_does_not_answer_an_unverified_guarantee():
     assert "I could not verify the requested guarantee at this commit." in answer.text
     assert answer.findings[0].status == "PASS"
     assert "99%" not in answer.text
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_measurement_verifier_receives_enclosing_heading_and_table_notes(observed):
+    path = "model-card.md"
+    title = "# Measured evaluation" if observed else "# Fictional formatting example"
+    caption = "Results table for Alpha."
+    table = "| Model | Accuracy |\n| --- | --- |\n| Alpha | 99% |"
+    note = "Note: The rows use the same display format."
+    document = f"{title}\n\n## Accuracy\n\n{caption}\n\n{table}\n\n{note}"
+    model = ScriptedModel([
+        call("read_document", {"path": path}),
+        answer_reply("Alpha scored 99% accuracy.", {"evidence_id": f"file:{path}", "quote": table}),
+        approvals(observed),
+    ])
+    with repo_transport(extra_documents={path: document}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "What accuracy did Alpha achieve?")
+
+    context = json.loads(model.requests[-1][0][-1].content)[0]["sources"][0]["context"]
+    assert all(piece in context for piece in (title, "## Accuracy", caption, note, table))
+    assert answer.status == ("answer" if observed else "unverified")
+    assert bool(answer.citations) == observed
+
+
+def test_optional_repair_failure_preserves_the_saved_finding_and_unanswered_topic():
+    report = AssessmentResult(SNAPSHOT, (("Security", "Policy", assess_security(SNAPSHOT, None)),), ())
+    model = ScriptedModel([
+        ModelReply(json.dumps({"status": "answer", "findings": ["finding:0"],
+                               "unanswered": ["known vulnerabilities"]})),
+        GatewayError("Temporary model failure during repair."),
+    ])
+    question = "What does Security FAIL establish? If it does not establish known vulnerabilities, quote the evidence."
+    with repo_transport() as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, report=report)
+
+    assert answer.status == "answer"
+    assert answer.findings[0].control == "Security" and answer.findings[0].status == "FAIL"
+    assert "I could not verify known vulnerabilities at this commit." in answer.text
+    assert "Temporary model failure during repair." in answer.text
+    assert len(model.requests) == 2

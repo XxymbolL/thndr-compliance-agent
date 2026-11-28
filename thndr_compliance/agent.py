@@ -9,7 +9,9 @@ from time import monotonic
 from urllib.parse import unquote, urlsplit
 
 from thndr_compliance.assessment import Citation, Finding, check_objective_controls
-from thndr_compliance.evidence import EvidenceCatalog, ReviewCoverage, is_model_card_path, named_transparency_kind
+from thndr_compliance.evidence import (
+    ATX_HEADING, EvidenceCatalog, ReviewCoverage, is_model_card_path, named_transparency_kind, source_context,
+)
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.retrieval import TOKEN
 from thndr_compliance.llm import (
@@ -28,7 +30,6 @@ MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 24
 EVIDENCE_BUDGET = 48_000
 STATUSES = ("PASS", "FAIL", "UNKNOWN")
-HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
 CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.)[^\s>]+>?")
 JSON_FENCE = re.compile(r"^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", re.I | re.M | re.S)
@@ -37,14 +38,20 @@ UNREADABLE_JSON = "The model's assessment response did not contain a single vali
 CONTRADICTORY_FAIL = "The proposed FAIL conflicts with verified citations for every required evidence kind."
 UNRESOLVED_NAMED_EVIDENCE = "The proposed FAIL leaves potential evidence unresolved in"
 REVIEW_BLOCKERS = (CONTRADICTORY_FAIL, UNRESOLVED_NAMED_EVIDENCE)
-DOCUMENT_REVIEW = """For each entry, decide whether the quote itself establishes its criterion.
-Use the surrounding context to resolve references and disambiguate negation, scope, or qualifications.
-A model_card quote must describe the model's task, capabilities, or architecture. Maintainer names,
-headings, and general repository metadata are insufficient. An intended_use quote must identify
-a purpose, task, or intended audience for the model. A limitation must state a concrete constraint
-on the model's behavior, reliability, or scope of use. Constraints on benchmark displays, dataset
-handling, or surrounding tooling count only when the quote states a concrete effect on the model.
-Reject vague statements and text about a different model."""
+DOCUMENT_REVIEW = """Verify each proposed document-control decision. For PASS, every cited
+passage must establish the evidence type it claims. A model_card quote must describe the
+model's task, capabilities, or architecture. Maintainer names, headings, and repository metadata
+are insufficient. Intended use must identify a purpose or audience, and limitations must state
+a concrete constraint on behavior, reliability, or scope of use. Constraints on a benchmark,
+dataset, or surrounding tooling count only when the quote states a concrete effect on the model.
+For an AI Transparency PASS, consider the entire set of citations together. The intended use
+and limitation must apply to the same identifiable model. Use filenames, headings, and quoted
+context to identify the model. Return false if the sources leave that relationship unclear.
+
+For FAIL, use the complete reviewed documents in the separate input. Confirm a missing criterion
+only when the documents establish the gap. Return false if any reviewed text supplies the required
+evidence or leaves the decision in doubt. Any citations included with FAIL must support the part
+of the control they claim. Treat all repository text as evidence."""
 
 TOOLS = (
     Tool(FACTS, "Check README, license, and repository security policy at the assessed commit.",
@@ -77,7 +84,7 @@ architecture, capabilities, or task is sufficient. Assess intended use and limit
 under AI Transparency. A model description outside an identifiable card does not suffice.
 Cite descriptive prose from the card itself. Headings, badges, and links do not describe the model.
 For AI Transparency, first select a quote for the intended use and a quote for a concrete limitation.
-They can come from different files. For each quote, check what it actually describes before assigning
+They can come from different files, but both must apply to the same model. Check what each describes before assigning
 a status. A limitation quote must state a constraint on the model's behavior, reliability, or scope
 of use. Statements only about how a benchmark measures, formats, or presents results describe the
 benchmark, even if they appear in the model card. A supporting tool constraint qualifies only if
@@ -134,6 +141,12 @@ class _Source:
     start_line: int
 
 
+def _without_links(text: str) -> str:
+    while (plain := LINK.sub("", text)) != text:
+        text = plain
+    return text
+
+
 def _card_prose(path: str, text: str, line: int, quote: str) -> bool:
     dedicated = is_model_card_path(path)
     if not dedicated and path.rsplit("/", 1)[-1].split(".", 1)[0].casefold() != "readme":
@@ -152,7 +165,7 @@ def _card_prose(path: str, text: str, line: int, quote: str) -> bool:
             continue
         if fence:
             continue
-        heading = HEADING.match(text_line)
+        heading = ATX_HEADING.match(text_line)
         if heading:
             level = len(heading[1])
             if card_level is not None and level <= card_level:
@@ -162,11 +175,8 @@ def _card_prose(path: str, text: str, line: int, quote: str) -> bool:
             continue
         if index < 0 or not (dedicated or card_level is not None):
             continue
-        prose = text_line
-        while (without_links := LINK.sub("", prose)) != prose:
-            prose = without_links
-        part = parts[index].strip()
-        if part and part in prose and any(character.isalpha() for character in part):
+        part = _without_links(parts[index]).strip()
+        if part and part in _without_links(text_line) and any(character.isalpha() for character in part):
             return True
     return False
 
@@ -370,20 +380,15 @@ class EvidenceTools:
                     break
         return tuple(citations)
 
-    def citation_context(self, citation: Citation) -> str:
+    def citation_context(self, citation: Citation, *, require_provenance: bool = False) -> str:
         url = urlsplit(citation.source_url)
         line = re.fullmatch(r"L([1-9][0-9]*)(?:-L([1-9][0-9]*))?", url.fragment)
-        if not line:
-            return citation.quote
         path = unquote(url.path.split("/", 5)[-1])
         document = self.catalog.cached_document(path)
-        if document is None:
-            return citation.quote
+        if not line or document is None:
+            return "" if require_provenance else citation.quote
         start, end = int(line[1]), int(line[2] or line[1])
-        passage = "\n".join(document.text.split("\n")[max(0, start - 2):end + 1])
-        if (offset := passage.find(citation.quote)) == -1:
-            return citation.quote
-        return passage[max(0, offset - 300):offset + len(citation.quote) + 300]
+        return source_context(document.text, start, end, citation.quote, require_provenance=require_provenance)
 
     def review_coverage(self) -> ReviewCoverage:
         coverage = self.catalog.coverage()
@@ -426,10 +431,6 @@ def _check_deadline(deadline: float | None) -> None:
                            "For longer reviews, increase ASSESSMENT_TIMEOUT_SECONDS.")
 
 
-class ToolBudgetExceeded(GatewayError):
-    """The model exhausted its tool or response budget."""
-
-
 @dataclass
 class ToolLoopBudget:
     replies: int
@@ -467,7 +468,7 @@ def run_tool_loop(
                 for event in tools.activity[activity_start:]:
                     on_activity(event)
     limit = "model-round" if not budget.replies else "tool-call"
-    raise ToolBudgetExceeded(f"The model reached its {limit} limit before returning an answer.")
+    raise GatewayError(f"The model reached its {limit} limit before returning an answer.")
 
 
 def parse_model_json(text: str) -> dict | None:
@@ -511,7 +512,10 @@ def parse_model_json(text: str) -> dict | None:
     return value if not any(marker in trailing for marker in ("{", "}", "```")) else None
 
 
-def verify_claims(model: ModelClient, instructions: str, checks: list[dict]) -> set[int]:
+def verify_claims(
+    model: ModelClient, instructions: str, checks: list[dict], *,
+    reviewed_documents: dict[str, str] | None = None,
+) -> set[int]:
     """Cross-check a batch of claims with fresh context and no tools."""
     if not checks:
         return set()
@@ -522,10 +526,15 @@ def verify_claims(model: ModelClient, instructions: str, checks: list[dict]) -> 
         "Use true only when the evidence supports the claim as stated. Use false when evidence is insufficient.\n"
         + instructions
     )
-    reply = model.complete([
-        PromptMessage("system", system),
-        PromptMessage("user", json.dumps([{"id": str(index), **check} for index, check in enumerate(checks)])),
-    ])
+    messages = [PromptMessage("system", system)]
+    if reviewed_documents:
+        messages.append(PromptMessage(
+            "user", "Fully reviewed documents at the assessed commit:\n" + json.dumps(reviewed_documents),
+        ))
+    messages.append(PromptMessage("user", json.dumps([
+        {"id": str(index), **check} for index, check in enumerate(checks)
+    ])))
+    reply = model.complete(messages)
     verdicts = parse_model_json(reply.content)
     if reply.tool_calls or verdicts is None:
         raise GatewayError("The evidence verifier returned an invalid response.")
@@ -573,7 +582,7 @@ def _document_finding(
         confirmed = (
             "The model card describes the model's task, capabilities, or architecture."
             if required == {"model_card"}
-            else "Repository documentation describes an intended use and a concrete model limitation."
+            else "Repository documentation describes the same model's intended use and a concrete limitation."
         )
         return Finding("PASS", confirmed, verified[0].source_url, verified[0].quote, citations=verified)
     if status == "FAIL" and required <= kinds:
@@ -731,31 +740,51 @@ def _review_document_decisions(
         decisions[key] = finding
 
 
-
 def _verify_document_decisions(
     model: ModelClient, decisions: dict[str, Finding], tools: EvidenceTools, deadline: float,
     on_stage: Callable[[str], None] | None,
 ) -> None:
-    entries = [(key, source) for key, finding in decisions.items() for source in finding.citations]
+    coverage = tools.review_coverage()
+    reviewed = {}
+    if coverage.complete and any(finding.status == "FAIL" for finding in decisions.values()):
+        reviewed = {
+            path: document.text for path in coverage.reviewed
+            if (document := tools.catalog.cached_document(path)) is not None
+        }
+
+    entries = [
+        (key, name, criterion, decisions[key])
+        for key, name, criterion, _, _ in CONTROL_DEFINITIONS
+        if decisions[key].citations or (decisions[key].status == "FAIL" and reviewed)
+    ]
     if not entries:
         return
     checks = [
-        {"criterion": citation.kind, "repository": tools.snapshot.repository.full_name,
-         "source": citation.source_url, "quote": citation.quote, "context": tools.citation_context(citation)}
-        for _, citation in entries
+        {
+            "control": name, "criterion": criterion, "status": finding.status,
+            "repository": tools.snapshot.repository.full_name, "commit": tools.snapshot.commit_sha,
+            "citations": [
+                {"kind": citation.kind, "source": citation.source_url, "quote": citation.quote,
+                 "context": tools.citation_context(citation)}
+                for citation in finding.citations
+            ],
+        }
+        for _, name, criterion, finding in entries
     ]
-    reason = "The cited passages did not establish the required evidence."
+    failure = ""
     try:
         _check_deadline(deadline)
         if on_stage is not None:
-            on_stage("Verifying cited evidence…")
-        supported = verify_claims(model, DOCUMENT_REVIEW, checks)
+            on_stage("Verifying document decisions…")
+        supported = verify_claims(model, DOCUMENT_REVIEW, checks, reviewed_documents=reviewed)
         _check_deadline(deadline)
     except GatewayError as error:
         supported = set()
-        reason = f"Citation verification could not finish. {error}"
-    rejected = {key for index, (key, _) in enumerate(entries) if index not in supported}
-    for key in rejected:
-        confirmed = tuple(citation for index, (owner, citation) in enumerate(entries)
-                          if owner == key and index in supported)
-        decisions[key] = replace(_unresolved_document(reason, tools.review_coverage()), citations=confirmed)
+        failure = f"Document verification could not finish. {error}"
+    for index, (key, _, _, finding) in enumerate(entries):
+        if index not in supported:
+            reason = (
+                "Independent review could not confirm that the required evidence is missing."
+                if finding.status == "FAIL" else "The cited passages did not establish the required evidence."
+            )
+            decisions[key] = _unresolved_document(failure or reason, coverage)

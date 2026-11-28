@@ -603,6 +603,29 @@ def _verify_document_decisions(
             decisions[key] = _unknown("The evidence review could not confirm the proposed decision.")
 
 
+def _read_recovery_document(
+    tools: EvidenceTools, coverage: ReviewCoverage, turn: TurnBudget,
+    on_activity: Callable[[ActivityEvent], None] | None,
+) -> ReviewCoverage:
+    pending = coverage.partial + coverage.unreviewed
+    path = next((path for path in pending if is_model_card_path(path)), None)
+    if path is None and len(pending) == 1 and not (coverage.issues or coverage.unavailable):
+        path = pending[0]
+    if path is None:
+        return coverage
+    with turn.measure("synthesis"):
+        try:
+            payload = tools.read_document(path)
+            outcome = "incomplete" if payload["truncated"] else "ok"
+        except GitHubError:
+            outcome = "unavailable"
+    event = ActivityEvent("read_document", path, outcome, origin="recovery")
+    tools.activity.append(event)
+    if on_activity is not None:
+        on_activity(event)
+    return tools.review_coverage()
+
+
 def run_assessment(
     github: GitHubClient, snapshot: RepositorySnapshot, model: AgentRuntime | None,
     *, tools: EvidenceTools | None = None, on_activity: Callable[[ActivityEvent], None] | None = None,
@@ -648,21 +671,9 @@ def run_assessment(
         for key, _, _, required, remediation in CONTROL_DEFINITIONS
     }
     unresolved = [key for key, decision in decisions.items() if decision.status == "UNKNOWN"]
+    if model is not None and unresolved and turn.has_time("synthesis"):
+        coverage = _read_recovery_document(tools, coverage, turn, on_activity)
     if model is not None and unresolved and tools.has_shared_documents and turn.has_time("synthesis"):
-        pending = coverage.partial + coverage.unreviewed
-        if len(pending) == 1 and not (coverage.issues or coverage.unavailable):
-            path = pending[0]
-            with turn.measure("synthesis"):
-                try:
-                    payload = tools.read_document(path)
-                    outcome = "incomplete" if payload["truncated"] else "ok"
-                except GitHubError:
-                    outcome = "unavailable"
-            event = ActivityEvent("read_document", path, outcome, origin="recovery")
-            tools.activity.append(event)
-            if on_activity is not None:
-                on_activity(event)
-            coverage = tools.review_coverage()
         try:
             recovery = model.run(
                 ASSESSMENT_RECOVERY,

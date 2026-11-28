@@ -107,6 +107,36 @@ def test_assessment_recovery_reads_the_last_candidate_before_deciding():
     assert [finding.status for _, _, finding in result.controls[2:4]] == ["FAIL", "FAIL"]
 
 
+def test_assessment_recovery_reads_a_discovered_model_card():
+    def reply(messages, info):
+        output = info.output_tools[0]
+        if "accepted" in output.parameters_json_schema["properties"]:
+            return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
+        if info.function_tools:
+            if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+                return ModelResponse(parts=[ToolCallPart("list_candidate_documents", {})])
+            return ModelResponse(parts=[ToolCallPart(output.name, {})])
+        prompt = next(part.content for message in messages for part in message.parts
+                      if isinstance(part, UserPromptPart))
+        context = json.loads(prompt)
+        assert context["complete_review"] is False
+        assert [source["evidence_id"] for source in context["sources"]] == ["file:model-card.md"]
+        return ModelResponse(parts=[ToolCallPart(output.name, {
+            "model_documentation": {"status": "PASS", "citations": [{
+                "evidence_id": "file:model-card.md", "start_line": 1, "end_line": 1, "kind": "model_card",
+            }]},
+        })])
+
+    with repo_transport(objective=True, truncated=True, documents={
+        "README.md": "# Demo", "model-card.md": "A sequence-to-sequence model for speech recognition.",
+        "CHANGELOG.md": "Initial release.",
+    }) as transport, AgentRuntime(FunctionModel(reply)) as model:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    assert result.coverage.reviewed == ("model-card.md",)
+    assert result.controls[2][2].status == "PASS"
+
+
 def test_malformed_assessment_output_preserves_objective_controls():
     def reply(messages, info):
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {

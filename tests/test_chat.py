@@ -293,23 +293,29 @@ def test_chat_recovers_a_qualitative_answer_and_withholds_an_unsupported_measure
     assert checks and all("99%" not in check["claim"] for check in checks)
 
 
-def test_numeric_claim_is_rendered_as_the_verified_qualified_passage():
-    quote = "Accuracy was 99% on a small English-only evaluation."
+@pytest.mark.parametrize(("question", "claim", "quote"), [
+    ("What accuracy was measured?", "It scored 99% on this evaluation.",
+     "Accuracy was 99% on a small English-only evaluation."),
+    ("What exact percentage of held-out objects were missed?", "The classifier missed 3% of held-out objects.",
+     "On the held-out evaluation, 3% of objects were missed."),
+])
+def test_numeric_claim_is_rendered_as_the_verified_qualified_passage(question, claim, quote):
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
         ModelReply(json.dumps({
             "status": "answer",
-            "parts": [{"text": "It scored 99% on this evaluation.", "citations": [
+            "parts": [{"text": claim, "citations": [
                 source_ref("model-card.md"),
             ]}],
         })),
         approvals(True),
     ])
     with repo_transport(extra_documents={"model-card.md": quote}) as transport:
-        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "What accuracy was measured?")
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
 
     assert answer.text == quote
     assert answer.citations[0].quote == quote
+    assert answer.coverage == "complete"
 
 
 def test_mixed_follow_up_displays_supported_prose_and_canonical_finding():
@@ -699,18 +705,44 @@ def test_expired_repair_keeps_verified_excerpt_finding_and_exact_unanswered_topi
 
 
 
-def test_verified_fallback_names_measurement_when_the_draft_omits_unanswered():
-    quote = "The classifier sometimes misses very small objects."
-    question = "What is the small-object error rate? If unavailable, quote the general limitation."
+@pytest.mark.parametrize(("question", "quote", "topic", "draft_mode"), [
+    (
+        "What is the small-object error rate? If unavailable, quote the general limitation.",
+        "The classifier sometimes misses very small objects.",
+        "small-object error rate",
+        "valid",
+    ),
+    (
+        "What exact percentage of Spanish-language transcriptions contain hallucinations? "
+        "If unavailable, quote the general hallucination limitation.",
+        "The model may hallucinate and include words that were never spoken.",
+        "exact percentage of Spanish-language transcriptions contain hallucinations",
+        "fallback",
+    ),
+    (
+        "What exact percentage of Spanish-language transcriptions contain hallucinations?",
+        "The model may hallucinate and include words that were never spoken.",
+        "exact percentage of Spanish-language transcriptions contain hallucinations",
+        "synthesis",
+    ),
+])
+def test_verified_fallback_names_measurement_when_the_draft_omits_unanswered(question, quote, topic, draft_mode):
+    quoted_reply = answer_reply(quote, source_ref("model-card.md"))
+    replies = {
+        "valid": [quoted_reply, approvals(True)],
+        "fallback": [ModelReply("Unreadable draft."), approvals(True), ModelReply('{"status":"unverified"}')],
+        "synthesis": [ModelReply("Unreadable draft."), quoted_reply, approvals(True)],
+    }
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
-        answer_reply(quote, source_ref("model-card.md")), approvals(True),
+        *replies[draft_mode],
     ])
     with repo_transport(extra_documents={"model-card.md": quote}) as transport:
         answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
 
     assert answer.citations[0].quote == quote
-    assert "I could not verify small-object error rate at this commit." in answer.text
+    assert "I could not verify" in answer.text and topic in answer.text
+    assert answer.coverage == "partial"
 
 
 @pytest.mark.parametrize("remaining_response", ["finding", "unanswered", "timeout"])
@@ -749,7 +781,7 @@ def test_cached_license_quotes_preserve_the_spdx_part(remaining_response, monkey
         else:
             reply = ModelReply('{"status":"unverified"}')
         model_type = ExpiredDraft if remaining_response == "timeout" else ScriptedModel
-        replies = [reply, approvals(True)] if remaining_response != "timeout" else [reply, reply, approvals(True)]
+        replies = [reply, approvals(True)] if remaining_response == "finding" else [reply, reply, approvals(True)]
         model = model_type(replies)
         answer = ask(model, tools, question, report=report if remaining_response == "finding" else None, turn=turn)
 
@@ -888,25 +920,43 @@ def test_saved_spdx_unknown_clears_only_the_duplicate_status_gap(caplog):
     assert any("'answer': 'complete'" in message and "expired_phases=[]" in message for message in caplog.messages)
 
 
-def test_redistribution_quote_leaves_the_copyright_owner_unanswered(caplog):
+@pytest.mark.parametrize("owner_documented", [False, True])
+def test_saved_assessment_allows_recovery_of_a_separate_copyright_question(owner_documented):
     from thndr_compliance.agent import run_assessment
 
     quote = "You may redistribute the model weights under these terms and conditions."
+    notice = "Copyright (c) 2024 Sample Authors."
     owner_topic = "identify the copyright owner"
     question = f"Quote the redistribution terms and conditions from the license and {owner_topic}."
-    caplog.set_level("INFO", logger="thndr_compliance")
-    with repo_transport(objective=True, extra_documents={"LICENSE": quote}) as transport:
+    license_text = f"{quote}\n{notice}" if owner_documented else quote
+    with repo_transport(objective=True, extra_documents={"LICENSE": license_text}) as transport:
         github = GitHubClient(transport)
         tools = EvidenceTools(github, SNAPSHOT)
         report = run_assessment(github, SNAPSHOT, None, tools=tools)
         tools.begin_turn(chat=True)
         tools.catalog.read("LICENSE")
-        model = ScriptedModel([ModelReply("Unreadable draft."), approvals(True)])
+        hit = next(hit for hit in tools.catalog.search_cached("redistribute", limit=4) if hit.path == "LICENSE")
+
+        if owner_documented:
+            repaired = ModelReply(json.dumps({"status": "answer", "parts": [{
+                "text": "The copyright notice names Sample Authors.",
+                "topic": "copyright owner",
+                "citations": [{"evidence_id": hit.evidence_id, "start_line": 2, "end_line": 2}],
+            }]}))
+        else:
+            repaired = ModelReply(json.dumps({"status": "unverified", "unanswered": [owner_topic]}))
+        model = ScriptedModel([ModelReply("Unreadable draft."), repaired, approvals(True, True)])
         answer = ask(model, tools, question, report=report)
 
-    assert [citation.quote for citation in answer.citations] == [quote]
-    assert owner_topic in answer.text
     assert not answer.findings
-    assert [bool(available) for _, available in model.requests] == [True, False]
-    assert "conditions from the license" not in answer.text
-    assert any("'answer': 'partial'" in message and "expired_phases=[]" in message for message in caplog.messages)
+    assert [bool(available) for _, available in model.requests] == [True, False, False]
+    assert owner_topic in model.requests[1][0][-1].content
+    assert quote in [citation.quote for citation in answer.citations]
+    if owner_documented:
+        assert notice in [citation.quote for citation in answer.citations]
+        assert "Sample Authors" in answer.text
+        assert owner_topic not in answer.text
+        assert answer.coverage == "complete"
+    else:
+        assert owner_topic in answer.text
+        assert answer.coverage == "partial"

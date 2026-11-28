@@ -47,6 +47,10 @@ MEASUREMENT_QUESTION = re.compile(
     r"^\s*what (?:is|was)\s+(?:the\s+)?([^?]{1,150}\b(?:rate|percentage|accuracy|score|latency|recall)\b[^?]{0,40})\?",
     re.I,
 )
+PERCENTAGE_QUESTION = re.compile(
+    r"^\s*what\s+(?:(?:is|was)\s+(?:the\s+)?)?((?:exact\s+)?percentage\s+of\s+[^?\n]{1,150})\?",
+    re.I,
+)
 SPDX_APPROVAL = re.compile(r"\b(?:approv(?:e[ds]?|al)|allow(?:ed|list(?:ed)?)|meets?|met)\b", re.I)
 LICENSE_QUOTE = re.compile(r"\b(?:quote|cite)\b[^?!;.]{0,80}\b(?:licen[cs]e|redistribution)\b", re.I)
 REQUEST_BREAK = re.compile(
@@ -180,8 +184,12 @@ def _answer_part(value: object, tools: EvidenceTools, question: str) -> _AnswerP
             citations.append(citation)
         else:
             return None
-    return _AnswerPart(text.strip(), tuple(dict.fromkeys(citations)), tuple(dict.fromkeys(findings)),
-                       _question_topic(value.get("topic"), question))
+    topic = _question_topic(value.get("topic"), question)
+    if MEASUREMENT.search(text) and (match := PERCENTAGE_QUESTION.match(question)):
+        rest = question[match.end():].strip()
+        if (topic and topic.casefold() in match[0].casefold()) or (not topic and not rest):
+            topic = match[1].strip()
+    return _AnswerPart(text.strip(), tuple(dict.fromkeys(citations)), tuple(dict.fromkeys(findings)), topic)
 
 
 def _parse_draft(payload: dict | None, tools: EvidenceTools, question: str) -> _Draft | ChatAnswer | None:
@@ -369,7 +377,12 @@ def _render_answer(verified: _Verified, question: str, reason: str | None = None
     topics = _unanswered_topics(question, verified)
     partial = bool(topics or (verified.incomplete and not LICENSE_QUOTE.search(question)))
     notes = list(dict.fromkeys(part.text for part in verified.parts))
-    notes.extend(f"I could not verify {topic} at this commit." for topic in topics)
+    percentage = PERCENTAGE_QUESTION.match(question)
+    for topic in topics:
+        if percentage and topic == percentage[1].strip():
+            notes.append(f"I could not verify the answer to “{percentage[0].strip()}” at this commit.")
+        else:
+            notes.append(f"I could not verify {topic} at this commit.")
     if not verified.parts and not topics:
         if GUARANTEE.search(question):
             notes.append("I could not verify the requested guarantee at this commit.")
@@ -398,6 +411,8 @@ def _request_parts(question: str) -> tuple[str, ...]:
 
 
 def _requested_measurement(question: str) -> str | None:
+    if match := PERCENTAGE_QUESTION.match(question):
+        return match[1].strip()
     if QUOTE_FALLBACK.search(question) and (match := MEASUREMENT_QUESTION.match(question)):
         return match[1].strip()
     return None
@@ -500,10 +515,7 @@ def ask(
 
     try:
         with (nullcontext(model) if model is not None else open_model()) as client:
-            answer = _ask_model(
-                client, messages, tools, question, on_activity, turn, verified,
-                saved_license=any(entry["control"] == "Licensing" for entry in entries),
-            )
+            answer = _ask_model(client, messages, tools, question, on_activity, turn, verified)
     except GatewayError as error:
         answer = _render_answer(replace(verified, error=str(error)), question, "model_unavailable")
     turn.record(snapshot.repository.full_name, snapshot.commit_sha,
@@ -513,13 +525,11 @@ def ask(
 
 def _ask_model(
     model: ModelClient, messages: list[Message], tools: EvidenceTools, question: str,
-    on_activity: Callable[[ActivityEvent], None] | None, turn: TurnBudget, verified: _Verified, *,
-    saved_license: bool,
+    on_activity: Callable[[ActivityEvent], None] | None, turn: TurnBudget, verified: _Verified,
 ) -> ChatAnswer:
     budget = ToolLoopBudget(replies=5)
     license_request = bool(LICENSE_QUOTE.search(question))
     cached_quotes = _requested_license_quotes(question, tools) if license_request else ()
-    cached_answer = bool(cached_quotes) and not _unanswered_topics(question, replace(verified, license_quote=True))
     if cached_quotes:
         messages.insert(-1, PromptMessage(
             "user", "These are candidate license clauses. Select useful references in parts with short text. "
@@ -561,11 +571,6 @@ def _ask_model(
             not draft.findings or bool(draft.unanswered and QUOTE_FALLBACK.search(question))
         )
     ))
-    # After a warm draft, give the remaining time to the one verification batch.
-    # Other requested parts still need evidence or an explicit gap.
-    if cached_quotes and (saved_license or (draft is not None and draft.unanswered)):
-        needs_repair = False
-
     fallback_attempted = False
     if not license_request:
         proposal = draft or _Draft()
@@ -582,15 +587,15 @@ def _ask_model(
         ):
             needs_repair = False
 
+    proposal = replace(verified, unanswered=draft.unanswered) if license_request and draft is not None else verified
+    cached_answer = bool(cached_quotes) and not _unanswered_topics(question, replace(proposal, license_quote=True))
+
     repair_error = ""
     if needs_repair and not cached_answer and not budget.synthesized and budget.replies and (
         draft is None or tools.has_shared_evidence
     ):
         if turn.has_time("synthesis"):
             try:
-                proposal = verified
-                if license_request and draft is not None:
-                    proposal = replace(verified, unanswered=draft.unanswered)
                 revised = final_draft({"unanswered": _unanswered_topics(question, proposal)})
                 if isinstance(revised, _Draft):
                     if license_request:

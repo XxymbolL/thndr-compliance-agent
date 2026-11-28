@@ -135,6 +135,11 @@ def test_assessment_requires_coverage_before_publishing_absence():
             output = info.output_tools[0].name
             if "accepted" in info.output_tools[0].parameters_json_schema["properties"]:
                 assert complete
+                prompt = next(part.content for message in messages for part in message.parts
+                              if isinstance(part, UserPromptPart))
+                context = json.loads(prompt)
+                assert context["complete_review"] is True
+                assert tuple(context["reviewed_documents"]) == ("README.md", "docs/usage.md")
                 return ModelResponse(parts=[ToolCallPart(output, {"accepted": ["model_documentation"]})])
             if not info.function_tools:
                 return ModelResponse(parts=[ToolCallPart(output, {

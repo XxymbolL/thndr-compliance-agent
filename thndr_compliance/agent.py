@@ -2,15 +2,14 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from dataclasses import replace
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from thndr_compliance.assessment import Finding
+from thndr_compliance.assessment import AssessmentResult, CitationKind, ControlResult, Finding, FindingStatus
 from thndr_compliance.evidence import ActivityEvent, ReviewCoverage, is_model_card_path
-from thndr_compliance.evidence_tools import CitationKind, EvidenceReference, EvidenceTools, framework_tools
+from thndr_compliance.evidence_tools import EvidenceReference, EvidenceTools, framework_tools
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.runtime import DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, AgentRuntime, GatewayError
 from thndr_compliance.timing import TurnBudget
@@ -69,7 +68,7 @@ class DocumentReference(EvidenceReference):
 
 
 class DocumentDecision(BaseModel):
-    status: Literal["PASS", "FAIL", "UNKNOWN"]
+    status: FindingStatus
     citations: list[DocumentReference] = Field(default_factory=list, max_length=6)
 
 
@@ -80,15 +79,6 @@ class AssessmentDraft(BaseModel):
 
 class AssessmentReview(BaseModel):
     accepted: list[Literal["model_documentation", "ai_transparency"]] = Field(max_length=2)
-
-
-@dataclass(frozen=True)
-class AssessmentResult:
-    snapshot: RepositorySnapshot
-    controls: tuple[tuple[str, str, Finding], ...]
-    activity: tuple[ActivityEvent, ...]
-    assessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    coverage: ReviewCoverage | None = None
 
 
 def _unknown(explanation: str, *, reason: str = "evidence") -> Finding:
@@ -262,9 +252,9 @@ def run_assessment(
                 decisions[key] = replace(finding, explanation=f"{finding.explanation} {blocker}")
     documentation, licensing, security = facts
     controls = (documentation, licensing, *(
-        (name, criterion, decisions[key]) for key, name, criterion, _, _ in CONTROL_DEFINITIONS
+        ControlResult(name, criterion, decisions[key]) for key, name, criterion, _, _ in CONTROL_DEFINITIONS
     ), security)
     turn.record(snapshot.repository.full_name, snapshot.commit_sha, {
-        name: finding.reason for name, _, finding in controls if finding.status == "UNKNOWN"
+        control.name: control.finding.reason for control in controls if control.finding.status == "UNKNOWN"
     })
     return AssessmentResult(snapshot, controls, tuple(tools.activity[activity_start:]), coverage=coverage)

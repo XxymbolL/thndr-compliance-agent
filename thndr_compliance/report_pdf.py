@@ -16,7 +16,7 @@ from reportlab.platypus import (
     BaseDocTemplate, Flowable, Frame, HRFlowable, PageBreak, PageTemplate, Paragraph, Table, TableStyle,
 )
 
-from thndr_compliance.agent import AssessmentResult
+from thndr_compliance.assessment import AssessmentResult
 from thndr_compliance.report import (
     CITATION_LABELS,
     COVERAGE_DESCRIPTION,
@@ -117,13 +117,14 @@ def _rule(*, thickness: float = 0.45, color=RULE, before: float = 5, after: floa
 def _attention(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> list[Flowable]:
     actions = []
     blocked: dict[tuple[str, str], list[str]] = {}
-    for title, _, finding in result.controls:
+    for control in result.controls:
+        finding = control.finding
         action = " ".join(summary_action(finding).split())
         reason = " ".join(finding.explanation.split())
         if finding.status == "FAIL":
-            actions.append(("FAIL", title, action or reason))
+            actions.append(("FAIL", control.name, action or reason))
         elif finding.status == "UNKNOWN":
-            blocked.setdefault((reason, action), []).append(title)
+            blocked.setdefault((reason, action), []).append(control.name)
     for (reason, action), titles in blocked.items():
         names = " and ".join(titles) if len(titles) <= 2 else ", ".join(titles[:-1]) + f", and {titles[-1]}"
         actions.append(("UNKNOWN", names, " ".join(part for part in (reason, action) if part)))
@@ -158,10 +159,10 @@ def _overview(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
         ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
     rows = [[Paragraph(f"<b>{label}</b>", styles["cell"]) for label in ("Control", "Status")]]
-    for title, _, finding in result.controls:
+    for control in result.controls:
         rows.append([
-            Paragraph(_text(title), styles["cell"]),
-            Paragraph(f"<b>{finding.status}</b>", styles["cell"]),
+            Paragraph(_text(control.name), styles["cell"]),
+            Paragraph(f"<b>{control.finding.status}</b>", styles["cell"]),
         ])
     table = Table(rows, colWidths=(CONTENT_WIDTH - 104, 104), repeatRows=1, hAlign="LEFT")
     table.setStyle(TableStyle([
@@ -197,12 +198,13 @@ def _overview(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
 
 def _findings(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> list[Flowable]:
     story = [Paragraph("Findings", styles["section"])]
-    for title, criterion, finding in result.controls:
+    for control in result.controls:
+        finding = control.finding
         story.extend([
             _rule(before=3, after=3),
-            Paragraph(f'{_text(title)} <font color="{NAVY.hexval()}" size="10">&nbsp;&nbsp;{finding.status}</font>',
+            Paragraph(f'{_text(control.name)} <font color="{NAVY.hexval()}" size="10">&nbsp;&nbsp;{finding.status}</font>',
                       styles["finding"]),
-            Paragraph(f"<b>Criterion</b> {_text(criterion)}", styles["criterion"]),
+            Paragraph(f"<b>Criterion</b> {_text(control.criterion)}", styles["criterion"]),
             Paragraph(f"<b>Decision</b> {_text(' '.join(finding.explanation.split()))}", styles["detail"]),
         ])
         if finding.missing_paths:

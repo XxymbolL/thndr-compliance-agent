@@ -3,8 +3,7 @@
 import re
 from html import escape
 
-from thndr_compliance.agent import AssessmentResult
-from thndr_compliance.assessment import Citation, Finding
+from thndr_compliance.assessment import AssessmentResult, Citation, Finding
 
 MARKDOWN_PUNCTUATION = re.compile(r"([\\`*_{}\[\]()#+!|])")
 REPORT_TITLE = "Repository compliance assessment"
@@ -25,7 +24,7 @@ STATUS_DEFINITIONS = {
 
 
 def status_counts(result: AssessmentResult) -> dict[str, int]:
-    return {status: sum(finding.status == status for _, _, finding in result.controls)
+    return {status: sum(control.finding.status == status for control in result.controls)
             for status in STATUS_DEFINITIONS}
 
 
@@ -64,18 +63,20 @@ def render_markdown(result: AssessmentResult) -> str:
         " · ".join(f"{count} {status}" for status, count in status_counts(result).items()),
         "", "| Control | Status | Next action |", "| --- | --- | --- |",
     ]
-    for title, _, finding in result.controls:
+    for control in result.controls:
+        finding = control.finding
         action = _plain(" ".join(summary_action(finding).split()))
-        lines.append(f"| {_plain(title)} | `{finding.status}` | {action} |")
+        lines.append(f"| {_plain(control.name)} | `{finding.status}` | {action} |")
     lines.extend(["", "## Scope and methodology"])
     for paragraph in SCOPE_AND_METHOD:
         lines.extend(["", paragraph])
     lines.append("")
     lines.extend(f"- `{status}` means {definition}" for status, definition in STATUS_DEFINITIONS.items())
 
-    for title, criterion, finding in result.controls:
+    for control in result.controls:
+        finding = control.finding
         lines.extend([
-            "", f"## {title}", "", _plain(criterion), "",
+            "", f"## {control.name}", "", _plain(control.criterion), "",
             f"**Status** `{finding.status}`", "",
             _plain(" ".join(finding.explanation.split())),
         ])

@@ -9,8 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 from pydantic_ai import ModelRetry
 
-from thndr_compliance.agent import AssessmentResult
-from thndr_compliance.assessment import Citation
+from thndr_compliance.assessment import AssessmentResult, Citation
 from thndr_compliance.chat_scope import snapshot_mismatch
 from thndr_compliance.evidence import ActivityEvent
 from thndr_compliance.evidence_tools import EvidenceID, EvidenceReference, EvidenceTools, FindingReference, framework_tools

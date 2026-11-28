@@ -1,9 +1,11 @@
-"""Deterministic evaluation of repository evidence."""
+"""Assessment results and deterministic repository controls."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Literal, TypeVar
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Literal, NamedTuple, TypeVar
 
+from thndr_compliance.evidence import ActivityEvent, ReviewCoverage
 from thndr_compliance.github import (
     DocumentEvidence,
     GitHubClient,
@@ -18,18 +20,20 @@ LICENSING_CRITERION = "The repository uses MIT or Apache 2.0."
 SECURITY_CRITERION = "A SECURITY.md file at a supported path contains non-whitespace text."
 APPROVED_LICENSES = {"MIT", "Apache-2.0"}
 Evidence = TypeVar("Evidence")
+FindingStatus = Literal["PASS", "FAIL", "UNKNOWN"]
+CitationKind = Literal["model_card", "intended_use", "limitation"]
 
 
 @dataclass(frozen=True)
 class Citation:
     source_url: str
     quote: str
-    kind: str | None = None
+    kind: CitationKind | None = None
 
 
 @dataclass(frozen=True)
 class Finding:
-    status: Literal["PASS", "FAIL", "UNKNOWN"]
+    status: FindingStatus
     explanation: str
     source_url: str | None = None
     excerpt: str | None = None
@@ -41,22 +45,37 @@ class Finding:
     reason: str | None = None
 
 
+class ControlResult(NamedTuple):
+    name: str
+    criterion: str
+    finding: Finding
+
+
+@dataclass(frozen=True)
+class AssessmentResult:
+    snapshot: RepositorySnapshot
+    controls: tuple[ControlResult, ...]
+    activity: tuple[ActivityEvent, ...]
+    assessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    coverage: ReviewCoverage | None = None
+
+
 def check_objective_controls(
     github: GitHubClient, snapshot: RepositorySnapshot, *,
-    previous: tuple[tuple[str, str, Finding], ...] = (),
+    previous: tuple[ControlResult, ...] = (),
     get_readme: Callable[[], DocumentEvidence | None] | None = None,
     get_license: Callable[[RepositorySnapshot], LicenseEvidence | None] | None = None,
-) -> tuple[tuple[str, str, Finding], ...]:
-    saved = {name: finding for name, _, finding in previous if not finding.retrieval_failed}
+) -> tuple[ControlResult, ...]:
+    saved = {control.name: control.finding for control in previous if not control.finding.retrieval_failed}
     def readme(revision: RepositorySnapshot) -> DocumentEvidence | None:
         return get_readme() if get_readme is not None else github.get_readme(revision)
 
     return (
-        ("Documentation", DOCUMENTATION_CRITERION,
+        ControlResult("Documentation", DOCUMENTATION_CRITERION,
          saved.get("Documentation") or _check(snapshot, readme, assess_readme)),
-        ("Licensing", LICENSING_CRITERION,
+        ControlResult("Licensing", LICENSING_CRITERION,
          saved.get("Licensing") or _check(snapshot, get_license or github.get_license, assess_license)),
-        ("Security", SECURITY_CRITERION,
+        ControlResult("Security", SECURITY_CRITERION,
          saved.get("Security") or _check(snapshot, github.get_security_policy, assess_security)),
     )
 

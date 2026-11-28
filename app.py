@@ -6,6 +6,7 @@ from streamlit.logger import get_logger
 from reportlab.platypus.doctemplate import LayoutError
 
 from thndr_compliance.agent import run_assessment
+from thndr_compliance.assessment import ControlResult
 from thndr_compliance.chat import ChatTurn, ask
 from thndr_compliance.evidence_tools import EvidenceTools
 from thndr_compliance.github import GitHubError, open_github_client, parse_repository_url
@@ -116,9 +117,10 @@ def _assessment_overview(result):
                                    icon=":material/download:", on_click="ignore")
 
 
-def _render_finding(name, criterion, finding):
+def _render_finding(control: ControlResult):
+    name, finding = control.name, control.finding
     st.header(name, anchor=False)
-    st.caption(criterion)
+    st.caption(control.criterion)
     alert = {"PASS": st.success, "FAIL": st.error, "UNKNOWN": st.warning}[finding.status]
     alert(f"{finding.status} — {finding.explanation}")
     if finding.missing_paths:
@@ -154,22 +156,22 @@ def _render_coverage(coverage):
 
 def _render_assessment(result):
     _assessment_overview(result)
-    controls = {name: (criterion, finding) for name, criterion, finding in result.controls}
+    controls = {control.name: control for control in result.controls}
     control_list, detail = st.columns([1, 2.45], gap="small")
     with control_list, st.container(border=True, key="control_list"):
         st.header("Controls", anchor=False)
         selected = st.radio(
             "Assessment controls", tuple(controls), key="assessment_control",
             label_visibility="collapsed", width="stretch",
-            format_func=lambda name: f"{name} · {controls[name][1].status}",
+            format_func=lambda name: f"{name} · {controls[name].finding.status}",
         )
     with detail, st.container(border=True, key="finding_inspector"):
         if result.coverage is None:
-            _render_finding(selected, *controls[selected])
+            _render_finding(controls[selected])
         else:
             finding_tab, coverage_tab = st.tabs(["Finding", "Evidence coverage"])
             with finding_tab:
-                _render_finding(selected, *controls[selected])
+                _render_finding(controls[selected])
             with coverage_tab:
                 _render_coverage(result.coverage)
 

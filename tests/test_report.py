@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
 
-from thndr_compliance.agent import AssessmentResult
-from thndr_compliance.assessment import Citation, Finding, assess_security
+from thndr_compliance.assessment import AssessmentResult, Citation, ControlResult, Finding, assess_security
 from thndr_compliance.github import SECURITY_PATHS, Repository, RepositorySnapshot
 from thndr_compliance.report import render_markdown
 
@@ -15,16 +14,16 @@ def test_report_uses_the_same_control_results_and_pinned_citations():
     report = AssessmentResult(
         snapshot,
         (
-            ("Documentation", "Nonempty README", Finding("PASS", "The README is readable.")),
-            ("Licensing", "Approved license", Finding("FAIL", "Different license.", remediation="Review licensing.")),
-            ("Model Documentation", "Model card", Finding("UNKNOWN", "No verified judgment.")),
-            ("AI Transparency", "Use and limits", Finding(
+            ControlResult("Documentation", "Nonempty README", Finding("PASS", "The README is readable.")),
+            ControlResult("Licensing", "Approved license", Finding("FAIL", "Different license.", remediation="Review licensing.")),
+            ControlResult("Model Documentation", "Model card", Finding("UNKNOWN", "No verified judgment.")),
+            ControlResult("AI Transparency", "Use and limits", Finding(
                 "PASS", "Both are documented.", citations=(
                     Citation(first, "Transcribe audio.", "intended_use"),
                     Citation(second, "Accuracy falls on [overlapping speech](https://example.invalid).", "limitation"),
                 ),
             )),
-            ("Security", "In-repo policy", assess_security(snapshot, None)),
+            ControlResult("Security", "In-repo policy", assess_security(snapshot, None)),
         ),
         (),
         assessed_at=datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc),

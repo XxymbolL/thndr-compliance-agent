@@ -4,13 +4,13 @@ import asyncio
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, StringConstraints
 from pydantic_ai import RunContext, Tool as AgentTool, ToolDefinition
 
-from thndr_compliance.assessment import Citation, Finding, check_objective_controls
+from thndr_compliance.assessment import Citation, CitationKind, ControlResult, FindingStatus, check_objective_controls
 from thndr_compliance.evidence import (
     ActivityEvent, EvidenceCatalog, ReviewCoverage, is_model_card_path, markdown_headings, source_context, unfenced_lines,
 )
@@ -26,7 +26,6 @@ CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[[^\[\]]*\](?:\([^()]*\)|\[[^\]]*\])|<?(?:https?://|www\.)[^\s>]+>?")
 
 EvidenceID = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
-CitationKind = Literal["model_card", "intended_use", "limitation"]
 
 
 class EvidenceReference(BaseModel):
@@ -38,7 +37,7 @@ class EvidenceReference(BaseModel):
 @dataclass(frozen=True)
 class FindingReference:
     control: str
-    status: str
+    status: FindingStatus
     explanation: str
     missing_paths: tuple[str, ...] = ()
     source_url: str | None = None
@@ -127,7 +126,7 @@ class EvidenceTools:
         self.catalog = EvidenceCatalog(github, snapshot)
         self.activity: list[ActivityEvent] = []
         self._turn = _TurnEvidence()
-        self._facts: tuple[tuple[str, str, Finding], ...] | None = None
+        self._facts: tuple[ControlResult, ...] | None = None
         self._refresh_facts = False
 
     @property
@@ -146,7 +145,7 @@ class EvidenceTools:
         self._refresh_facts = retry_failed
         self._turn = _TurnEvidence()
 
-    def share_findings(self, findings: tuple[tuple[str, str, Finding], ...], *, prefix: str) -> list[dict]:
+    def share_findings(self, findings: tuple[ControlResult, ...], *, prefix: str) -> list[dict]:
         output = []
         self._turn.finding_sources = {
             key: value for key, value in self._turn.finding_sources.items() if not key.startswith(f"{prefix}:")
@@ -155,11 +154,13 @@ class EvidenceTools:
             key: value for key, value in self._turn.finding_references.items() if not key.startswith(f"{prefix}:")
         }
         file_prefix = f"https://github.com/{self.snapshot.repository.full_name}/blob/{self.snapshot.commit_sha}/"
-        for index, (title, criterion, finding) in enumerate(findings):
+        for index, control in enumerate(findings):
+            finding = control.finding
             reference_id = f"{prefix}:{index}"
             source_url = finding.source_url if (finding.source_url or "").startswith(file_prefix) else None
             self._turn.finding_references[reference_id] = FindingReference(
-                title, finding.status, finding.explanation, finding.missing_paths, source_url, finding.remediation, finding.retest,
+                control.name, finding.status, finding.explanation, finding.missing_paths,
+                source_url, finding.remediation, finding.retest,
             )
             citations = finding.citations
             if not citations and source_url and finding.excerpt:
@@ -172,7 +173,7 @@ class EvidenceTools:
                 self._turn.finding_sources[key] = citation
                 entries.append({"evidence_id": key, "quote": citation.quote, "kind": citation.kind,
                                 "path": citation.source_url.removeprefix(file_prefix).partition("#")[0]})
-            output.append({"evidence_id": reference_id, "control": title, "criterion": criterion,
+            output.append({"evidence_id": reference_id, "control": control.name, "criterion": control.criterion,
                            "status": finding.status, "explanation": finding.explanation,
                            "missing_paths": finding.missing_paths, "remediation": finding.remediation,
                            "retest": finding.retest, "evidence": entries})
@@ -190,14 +191,14 @@ class EvidenceTools:
     def finding_reference(self, evidence_id: str) -> FindingReference | None:
         return self._turn.finding_references.get(evidence_id)
 
-    def get_facts(self, *, origin: str) -> tuple[tuple[str, str, Finding], ...]:
+    def get_facts(self, *, origin: str) -> tuple[ControlResult, ...]:
         outcome = "cached"
-        if self._facts is None or (self._refresh_facts and any(f.retrieval_failed for _, _, f in self._facts)):
+        if self._facts is None or (self._refresh_facts and any(c.finding.retrieval_failed for c in self._facts)):
             self._facts = check_objective_controls(
                 self.github, self.snapshot, previous=self._facts or (), get_readme=self.catalog.get_readme,
                 get_license=self.catalog.get_license,
             )
-            outcome = "incomplete" if any(finding.status == "UNKNOWN" for _, _, finding in self._facts) else "ok"
+            outcome = "incomplete" if any(c.finding.status == "UNKNOWN" for c in self._facts) else "ok"
         self.activity.append(ActivityEvent(FACTS, "README, license, SECURITY.md", outcome, origin))
         self._refresh_facts = False
         return self._facts

@@ -73,8 +73,9 @@ rights to training data. Incomplete evidence does not prove absence. A general o
 not establish a subgroup-specific result. For numeric measurements and assurances, check the exact
 value, units, metric, population, and strength of the claim. Confirm the context identifies an
 actual measured result. Fictional examples, placeholders, and unclear provenance are insufficient.
-Use section headings, table captions, and notes to interpret the value. Confirm that the displayed
-passage preserves any qualifications needed to understand the result.
+Use section headings, table captions, and notes, including referenced footnote definitions, to
+interpret the value. Confirm that the displayed passage preserves any qualifications needed to
+understand the result.
 For a fallback entry, the claim is the quoted passage. Confirm it directly addresses the
 requested qualitative fallback at its documented scope. It can do so without a rate or subgroup."""
 

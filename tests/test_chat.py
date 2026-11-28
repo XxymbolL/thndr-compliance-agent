@@ -524,3 +524,43 @@ def test_optional_repair_failure_preserves_the_saved_finding_and_unanswered_topi
     assert "I could not verify known vulnerabilities at this commit." in answer.text
     assert "Temporary model failure during repair." in answer.text
     assert len(model.requests) == 2
+
+
+@pytest.mark.parametrize("note,expected", [
+    ("Measured test-set result.", "answer"),
+    ("Synthetic example.\n    No evaluation was run.", "unverified"),
+    (None, "unverified"),
+])
+def test_measurement_footnote_is_resolved_across_sections(note, expected):
+    path = "model-card.md"
+    table = "| Model | Accuracy |\n| --- | --- |\n| Alpha | 99%[^method] |"
+    document = f"# Evaluation\n\n{table}"
+    if note is not None:
+        document += f"\n\n## Method notes\n\n[^method]: {note}"
+
+    class NoteVerifier(ScriptedModel):
+        def complete(self, messages, *, tools=()):
+            if tools:
+                return super().complete(messages, tools=tools)
+            self.requests.append((tuple(messages), tools))
+            context = json.loads(messages[-1].content)[0]["sources"][0]["context"]
+            return approvals("No evaluation was run." not in context)
+
+    model = NoteVerifier([
+        call("read_document", {"path": path}),
+        answer_reply("Alpha scored 99% accuracy.", {"evidence_id": f"file:{path}", "quote": table}),
+    ])
+    with repo_transport(extra_documents={path: document}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), "What accuracy did Alpha achieve?")
+
+    assert answer.status == expected
+    if note is None:
+        assert len(model.requests) == 2
+    else:
+        context = json.loads(model.requests[-1][0][-1].content)[0]["sources"][0]["context"]
+        assert f"[^method]: {note}" in context
+    if expected == "answer":
+        assert answer.citations[0].quote == table
+        assert answer.citations[0].source_url == SNAPSHOT.file_url(path, line=3) + "-L5"
+    else:
+        assert not answer.citations and "99%" not in answer.text

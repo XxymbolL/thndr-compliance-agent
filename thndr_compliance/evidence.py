@@ -2,6 +2,7 @@
 
 import posixpath
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
@@ -23,8 +24,9 @@ MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
 ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
 SETEXT_HEADING = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 TABLE_DIVIDER = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
+FOOTNOTE_REFERENCE = re.compile(r"(?<!\\)\[\^([^\]\s]+)\](?!:)")
+FOOTNOTE_DEFINITION = re.compile(r"^ {0,3}\[\^([^\]\s]+)\]:")
 CONTEXT_LIMIT = 3200
-
 
 
 @dataclass(frozen=True)
@@ -241,19 +243,42 @@ class EvidenceCatalog:
                     self._candidates.add(path)
 
 
-def _markdown_headings(lines: list[str]):
+def _unfenced_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
     fence = ""
     for index, line in enumerate(lines):
         marker = line.lstrip()[:3]
         if marker in ("```", "~~~") and (not fence or marker == fence):
             fence = "" if fence else marker
-            continue
-        if fence:
-            continue
+        elif not fence:
+            yield index, line
+
+
+def _markdown_headings(lines: list[str]) -> Iterator[tuple[int, int, str]]:
+    for index, line in _unfenced_lines(lines):
         if heading := ATX_HEADING.match(line):
             yield index, len(heading[1]), line
         elif index and lines[index - 1].strip() and (underline := SETEXT_HEADING.fullmatch(line)):
             yield index - 1, 1 if underline[1][0] == "=" else 2, f"{lines[index - 1]}\n{line}"
+
+
+def _referenced_footnotes(lines: list[str], context: str) -> tuple[str, ...] | None:
+    labels = dict.fromkeys(FOOTNOTE_REFERENCE.findall(context))
+    if not labels:
+        return ()
+    definitions = {}
+    for index, line in _unfenced_lines(lines):
+        definition = FOOTNOTE_DEFINITION.match(line)
+        if not definition or (label := definition[1]) not in labels:
+            continue
+        if label in definitions:
+            return None
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end].startswith(("    ", "\t"))):
+            end += 1
+        definitions[label] = "\n".join(lines[index:end]).rstrip()
+    if labels.keys() - definitions.keys():
+        return None
+    return tuple(definitions[label] for label in labels if definitions[label] not in context)
 
 
 def _adjacent_paragraph(lines: list[str], *, before: bool) -> str:
@@ -306,6 +331,10 @@ def source_context(text: str, start: int, end: int, quote: str, *, require_prove
             _adjacent_paragraph(lines[right:ceiling], before=False),
         ]
     result = "\n\n".join(piece for piece in (*(heading for _, heading in headings), *context) if piece)
+    footnotes = _referenced_footnotes(lines, result)
+    if footnotes is None:
+        return fallback
+    result = "\n\n".join((result, *footnotes))
     return result if len(result) <= CONTEXT_LIMIT else fallback
 
 

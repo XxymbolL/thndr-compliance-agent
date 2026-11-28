@@ -24,17 +24,21 @@ REPORTING_CHANNEL = re.compile(
     r"\bGitHub(?:['’]s)? (?:Security Advisor(?:y|ies)|private vulnerability reporting)\b"
     r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I,
 )
-REPORTING_LINK = re.compile(r"\b(?:at|to|via|through|using|use)\s+[^.;\n]{0,90}?https://[^\s<>]+", re.I)
+REPORTING_LINK = re.compile(r"\b(?:at|to|via|through|using|use)\s+[^.;\n]{0,90}?(https://[^\s<>]+)", re.I)
 SUBMISSION_DESTINATION = re.compile(
     r"\b(?:form|portal|intake|hackerone|bugcrowd)\b|/(?:reports?|submit|security/advisories/new)(?:[/?#)\]>]|$)", re.I,
 )
 PROHIBITION = re.compile(r"\b(?:do not|don['’]t|never|avoid|must not|should not)\b", re.I)
 RETIRED_CHANNEL = re.compile(
-    r"\b(?:discontinued|retired|formerly|previously|no longer (?:monitor\w*|accept\w*|available)|"
+    r"\b(?:discontinued|retired|formerly|previously|no longer (?:monitor\w*|accept\w*|available|active|used)|"
     r"(?:reporting|channel|form|mailbox)\b[^.!?;]{0,50}\b(?:closed|disabled|inactive|unavailable|paused|suspended)|"
     r"(?:not (?:currently )?(?:being )?(?:accepted|accepting)|do not accept|aren['’]t (?:being )?accepted)"
     r")\b", re.I,
 )
+PUBLIC_REPORTS = re.compile(r"\bpublic (?:reports?|issues?|disclosures?|posts?)\b|\breport\w* publicly\b", re.I)
+EMAIL_ROUTE = re.compile(r"\b(?:e-?mail|mailbox|address)\b", re.I)
+FORM_ROUTE = re.compile(r"\b(?:form|portal|intake)\b", re.I)
+REPORTING_URL = re.compile(r"https://[^\s<>]+", re.I)
 PROSE_CLAUSE = re.compile(r"(?<=[.!?])\s+|;\s*")
 SECTION_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
 Evidence = TypeVar("Evidence")
@@ -148,22 +152,43 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
     )
 
 
-def _reporting_instruction(text: str, next_line: str) -> str | None:
-    clauses = PROSE_CLAUSE.split(text)
-    for index, clause in enumerate(clauses):
-        if PROHIBITION.search(clause) or RETIRED_CHANNEL.search(clause):
-            continue
-        action = REPORTING_ACTION.search(clause)
-        if not action:
-            continue
-        after_action = clause[action.end():]
-        link = REPORTING_LINK.search(after_action)
-        if not REPORTING_CHANNEL.search(after_action) and not (link and SUBMISSION_DESTINATION.search(link[0])):
-            continue
-        following = " ".join([*clauses[index + 1:], next_line])
-        if not RETIRED_CHANNEL.search(following):
-            return clause
+def _reporting_destination(clause: str) -> tuple[str, str] | None:
+    action = REPORTING_ACTION.search(clause)
+    if not action or PROHIBITION.search(clause):
+        return None
+    after_action = clause[action.end():]
+    if channel := REPORTING_CHANNEL.search(after_action):
+        name = channel[0].casefold()
+        return ("email" if "@" in name else "github"), name
+    link = REPORTING_LINK.search(after_action)
+    if link and SUBMISSION_DESTINATION.search(link[0]):
+        return "form", link[1].rstrip(")]>.,").casefold()
     return None
+
+
+def _close_reporting_route(
+    clause: str, routes: dict[tuple[str, str], tuple[int, int, str]], closed: set[str],
+) -> None:
+    if PUBLIC_REPORTS.search(clause):
+        return
+    destinations = {
+        value.rstrip(")]>.,").casefold()
+        for value in (*REPORTING_CHANNEL.findall(clause), *REPORTING_URL.findall(clause))
+    }
+    if destinations:
+        closed.update(destinations)
+        for route in list(routes):
+            if route[1] in destinations:
+                del routes[route]
+        return
+    kind = "email" if EMAIL_ROUTE.search(clause) else "form" if FORM_ROUTE.search(clause) else None
+    if kind:
+        # A reference such as "this mailbox" qualifies the most recent route of that kind.
+        if route := next((route for route in reversed(routes) if route[0] == kind), None):
+            del routes[route]
+            closed.add(route[1])
+    else:
+        routes.clear()
 
 
 def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | None) -> Finding:
@@ -176,10 +201,12 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             retest="Re-run the assessment at the commit that adds the policy.",
         )
     lines = evidence.text.split("\n")
-    nonempty = [(number, line) for number, line in enumerate(lines, start=1) if line.strip()]
+    routes: dict[tuple[str, str], tuple[int, int, str]] = {}
+    completed: list[tuple[int, int, str]] = []
+    closed: set[str] = set()
     reporting_heading = None
     fence = ""
-    for index, (number, line) in enumerate(nonempty):
+    for number, line in enumerate(lines, 1):
         text = line.strip()
         marker = text[:3]
         if marker in ("```", "~~~") and (not fence or marker == fence):
@@ -187,20 +214,29 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
             continue
         if fence:
             continue
-        heading = SECTION_HEADING.match(line)
-        if heading:
+        if heading := SECTION_HEADING.match(line):
+            completed.extend(routes.values())
+            routes.clear()
+            closed.clear()
             title = heading[1]
             reporting_heading = number if SECURITY_CONTEXT.search(title) and not PROHIBITION.search(title) else None
             continue
-        next_line = nonempty[index + 1][1].strip() if index + 1 < len(nonempty) else ""
-        if (instruction := _reporting_instruction(text, next_line)) is None:
-            continue
-        explicit_context = SECURITY_CONTEXT.search(instruction)
-        if not explicit_context and reporting_heading is None:
-            continue
-        start = number if explicit_context else reporting_heading
+        for clause in PROSE_CLAUSE.split(text):
+            if RETIRED_CHANNEL.search(clause):
+                _close_reporting_route(clause, routes, closed)
+                continue
+            route = _reporting_destination(clause)
+            if not route or route[1] in closed:
+                continue
+            start = number if SECURITY_CONTEXT.search(clause) else reporting_heading
+            if start is not None:
+                routes[route] = (start, number, clause)
+
+    completed.extend(routes.values())
+    if completed:
+        start, number, instruction = completed[0]
         source = snapshot.file_url(evidence.path, line=start)
-        excerpt = text[:200]
+        excerpt = instruction[:200]
         citations = ()
         if start != number:
             source += f"-L{number}"

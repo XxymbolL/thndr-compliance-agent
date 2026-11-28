@@ -282,7 +282,7 @@ class EvidenceTools:
                 get_license=self.catalog.get_license,
             )
             outcome = "incomplete" if any(finding.status == "UNKNOWN" for _, _, finding in self._facts) else "ok"
-        self.activity.append(ActivityEvent(FACTS, "README, license, security policy", outcome, origin))
+        self.activity.append(ActivityEvent(FACTS, "README, license, SECURITY.md", outcome, origin))
         self._refresh_facts = False
         return self._facts
 
@@ -495,7 +495,7 @@ def framework_tools(
         return result
 
     async def check_repository_facts() -> dict:
-        """Check README, license and security policy at the active commit."""
+        """Check the README, license and SECURITY.md file at the active commit."""
         def read() -> dict:
             return {"facts": evidence.share_findings(evidence.get_facts(origin="model"), prefix="fact")}
         return await invoke(FACTS, read)
@@ -533,9 +533,7 @@ def framework_tools(
     return tuple(AgentTool(function, sequential=True, prepare=before_final_request) for function in functions)
 
 
-def _unknown(explanation: str, coverage: ReviewCoverage, *, reason: str = "evidence") -> Finding:
-    if not coverage.complete:
-        explanation += f" {coverage.blocker()}"
+def _unknown(explanation: str, *, reason: str = "evidence") -> Finding:
     return Finding("UNKNOWN", explanation, remediation="Retry the assessment at this commit.", reason=reason)
 
 
@@ -544,15 +542,15 @@ def _document_finding(
     coverage: ReviewCoverage,
 ) -> Finding:
     if judgment is None or judgment.status == "UNKNOWN":
-        return _unknown("The available evidence did not establish this criterion.", coverage)
+        return _unknown("The available evidence did not establish this criterion.")
     citations = tuple(tools.citation(reference.model_dump(exclude_none=True)) for reference in judgment.citations)
     verified = tuple(citation for citation in citations if citation is not None and citation.kind in required)
     kinds = {citation.kind for citation in verified}
     if len(verified) != len(citations):
-        return _unknown("The proposed citations were unseen, too broad, or used the wrong evidence kind.", coverage)
+        return _unknown("The proposed citations were unseen, too broad, or used the wrong evidence kind.")
     if judgment.status == "PASS":
         if not required <= kinds:
-            return _unknown("The cited passages did not establish every required evidence kind.", coverage)
+            return _unknown("The cited passages did not establish every required evidence kind.")
         explanation = (
             "The model card describes the model's task, capabilities, or architecture."
             if required == {"model_card"}
@@ -560,7 +558,7 @@ def _document_finding(
         )
         return Finding("PASS", explanation, verified[0].source_url, verified[0].quote, citations=verified)
     if not coverage.complete or required <= kinds:
-        return _unknown("The evidence did not establish the proposed gap.", coverage)
+        return _unknown("The evidence did not establish the proposed gap.")
     missing = ", ".join(kind.replace("_", " ") for kind in sorted(required - kinds))
     return Finding("FAIL", f"Full document review did not establish the required evidence for {missing}.",
                    remediation=remediation, citations=verified)
@@ -597,12 +595,12 @@ def _verify_document_decisions(
     except GatewayError as error:
         for key in checks:
             decisions[key] = _unknown(
-                f"Document verification could not finish. {error}", coverage,
+                f"Document verification could not finish. {error}",
                 reason=error.reason or "evidence",
             )
     else:
         for key in checks.keys() - set(review.accepted):
-            decisions[key] = _unknown("The evidence review could not confirm the proposed decision.", coverage)
+            decisions[key] = _unknown("The evidence review could not confirm the proposed decision.")
 
 
 def run_assessment(
@@ -646,11 +644,25 @@ def run_assessment(
     coverage = tools.review_coverage()
     decisions = {
         key: (_document_finding(getattr(draft, key), required, remediation, tools, coverage)
-              if draft is not None else _unknown(error, coverage, reason=reason))
+              if draft is not None else _unknown(error, reason=reason))
         for key, _, _, required, remediation in CONTROL_DEFINITIONS
     }
     unresolved = [key for key, decision in decisions.items() if decision.status == "UNKNOWN"]
     if model is not None and unresolved and tools.has_shared_documents and turn.has_time("synthesis"):
+        pending = coverage.partial + coverage.unreviewed
+        if len(pending) == 1 and not (coverage.issues or coverage.unavailable):
+            path = pending[0]
+            with turn.measure("synthesis"):
+                try:
+                    payload = tools.read_document(path)
+                    outcome = "incomplete" if payload["truncated"] else "ok"
+                except GitHubError:
+                    outcome = "unavailable"
+            event = ActivityEvent("read_document", path, outcome, origin="recovery")
+            tools.activity.append(event)
+            if on_activity is not None:
+                on_activity(event)
+            coverage = tools.review_coverage()
         try:
             recovery = model.run(
                 ASSESSMENT_RECOVERY,
@@ -664,7 +676,7 @@ def run_assessment(
         except GatewayError as failure:
             if failure.reason == "output_truncated":
                 for key in unresolved:
-                    decisions[key] = _unknown(str(failure), coverage, reason=failure.reason)
+                    decisions[key] = _unknown(str(failure), reason=failure.reason)
         else:
             for key, _, _, required, remediation in CONTROL_DEFINITIONS:
                 if key in unresolved and (judgment := getattr(recovery, key)) is not None:
@@ -674,6 +686,11 @@ def run_assessment(
         if on_stage is not None:
             on_stage("Verifying document decisions…")
         _verify_document_decisions(model, decisions, tools, coverage, turn)
+    if not coverage.complete:
+        blocker = coverage.blocker()
+        for key, finding in decisions.items():
+            if finding.status == "UNKNOWN":
+                decisions[key] = replace(finding, explanation=f"{finding.explanation} {blocker}")
     documentation, licensing, security = facts
     controls = (documentation, licensing, *(
         (name, criterion, decisions[key]) for key, name, criterion, _, _ in CONTROL_DEFINITIONS

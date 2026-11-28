@@ -61,6 +61,7 @@ def test_assessment_requires_coverage_before_publishing_absence():
 
         with repo_transport(objective=True, documents={
             "README.md": "# Demo", "docs/usage.md": "Install using the package manager.",
+            **({} if complete else {"docs/notes.md": "Release notes."}),
         }) as transport, AgentRuntime(FunctionModel(reply)) as model:
             return run_assessment(GitHubClient(transport), SNAPSHOT, model)
 
@@ -70,6 +71,40 @@ def test_assessment_requires_coverage_before_publishing_absence():
     complete = verify(True)
     assert complete.coverage.complete
     assert [finding.status for _, _, finding in complete.controls[2:4]] == ["FAIL", "UNKNOWN"]
+
+
+def test_assessment_recovery_reads_the_last_candidate_before_deciding():
+    def reply(messages, info):
+        output = info.output_tools[0]
+        if "accepted" in output.parameters_json_schema["properties"]:
+            return ModelResponse(parts=[ToolCallPart(output.name, {
+                "accepted": ["model_documentation", "ai_transparency"],
+            })])
+        if info.function_tools:
+            if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+                return ModelResponse(parts=[ToolCallPart("read_document", {"path": "README.md"})])
+            status = "UNKNOWN"
+        else:
+            prompt = next(part.content for message in messages for part in message.parts
+                          if isinstance(part, UserPromptPart))
+            context = json.loads(prompt)
+            assert context["complete_review"] is True
+            assert [source["evidence_id"] for source in context["sources"]] == [
+                "file:README.md", "file:CHANGELOG.md",
+            ]
+            assert "1: Initial release." in context["sources"][1]["text"]
+            status = "FAIL"
+        return ModelResponse(parts=[ToolCallPart(output.name, {
+            "model_documentation": {"status": status}, "ai_transparency": {"status": status},
+        })])
+
+    with repo_transport(objective=True, documents={
+        "README.md": "A parser library.", "CHANGELOG.md": "Initial release.",
+    }) as transport, AgentRuntime(FunctionModel(reply)) as model:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    assert result.coverage.complete
+    assert [finding.status for _, _, finding in result.controls[2:4]] == ["FAIL", "FAIL"]
 
 
 def test_malformed_assessment_output_preserves_objective_controls():
@@ -123,6 +158,7 @@ def test_assessment_recovers_truncated_draft_without_duplicate_evidence():
 
     with repo_transport(objective=True, documents={
         "README.md": "# Demo", "model-card.md": "A sequence-to-sequence model for speech recognition.",
+        "docs/usage.md": "Installation instructions.",
     }) as transport, AgentRuntime(FunctionModel(reply)) as model:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
 

@@ -1,5 +1,6 @@
 """Read public repository evidence at a pinned GitHub revision."""
 
+import asyncio
 import base64
 import os
 import re
@@ -11,6 +12,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from dotenv import dotenv_values
+
+from thndr_compliance.timing import request_seconds
 
 API_ROOT = "https://api.github.com"
 REPOSITORY_PATH = re.compile(r"/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,104})/?")
@@ -99,13 +102,18 @@ def open_github_client() -> Iterator["GitHubClient"]:
     if token and token.strip():
         headers["Authorization"] = f"Bearer {token.strip()}"
 
-    with httpx.Client(headers=headers, timeout=10.0) as transport:
-        yield GitHubClient(transport)
+    with asyncio.Runner() as runner:
+        transport = httpx.AsyncClient(headers=headers, timeout=10.0)
+        try:
+            yield GitHubClient(transport, runner=runner)
+        finally:
+            runner.run(transport.aclose())
 
 
 class GitHubClient:
-    def __init__(self, transport: httpx.Client):
+    def __init__(self, transport: httpx.Client | httpx.AsyncClient, *, runner: asyncio.Runner | None = None):
         self._transport = transport
+        self._runner = runner
 
     def resolve(self, repository: Repository) -> RepositorySnapshot:
         endpoint = f"/repos/{repository.full_name}"
@@ -222,12 +230,24 @@ class GitHubClient:
             raise GitHubError(f"{evidence_name} absence could not be confirmed at the assessed commit.")
 
     def _get(self, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
+        timeout = request_seconds(10.0)
+        if timeout == 0:
+            raise GitHubError("The turn time budget expired before GitHub retrieval finished.")
+        url = f"{API_ROOT}{path}"
         try:
-            return self._transport.get(f"{API_ROOT}{path}", params=params, follow_redirects=False)
-        except httpx.TimeoutException:
+            if isinstance(self._transport, httpx.AsyncClient):
+                assert self._runner is not None
+                return self._runner.run(self._async_get(url, params, timeout))
+            return self._transport.get(url, params=params, follow_redirects=False, timeout=timeout)
+        except (httpx.TimeoutException, TimeoutError):
             raise GitHubError("GitHub did not respond in time. Try again.") from None
         except (httpx.RequestError, httpx.InvalidURL):
             raise GitHubError("Could not make a request to the GitHub API.") from None
+
+
+    async def _async_get(self, url: str, params: dict[str, str] | None, timeout: float) -> httpx.Response:
+        async with asyncio.timeout(timeout):
+            return await self._transport.get(url, params=params, follow_redirects=False, timeout=timeout)
 
 
 def _tree_sha(commit: dict[str, Any]) -> str | None:

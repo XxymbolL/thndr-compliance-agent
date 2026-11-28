@@ -1,13 +1,15 @@
 """Provider-neutral text and tool calls for the compliance agent."""
 
+import asyncio
 import json
 import os
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
-from time import sleep
+from time import monotonic
 from typing import Any, Literal, Protocol, TypeVar
 
 import anthropic
@@ -15,8 +17,11 @@ import httpx
 import openai
 from dotenv import dotenv_values
 
+from thndr_compliance.timing import TurnBudget, TurnKind, request_expired, request_seconds
+
 DEFAULT_LLM_TIMEOUT_SECONDS = 180.0
 DEFAULT_ASSESSMENT_TIMEOUT_SECONDS = 600.0
+DEFAULT_CHAT_TIMEOUT_SECONDS = 90.0
 _Response = TypeVar("_Response")
 
 
@@ -85,15 +90,25 @@ def _timeout_seconds(value: str, name: str, default: float) -> float:
     return seconds
 
 
-@contextmanager
-def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient]:
+def _settings(env_file: Path, *keys: str) -> dict[str, str]:
     try:
         file_values = dotenv_values(env_file, interpolate=False)
     except (OSError, UnicodeError):
         raise GatewayError("Could not read the local LLM configuration.") from None
+    return {key: (os.environ.get(key, file_values.get(key)) or "").strip() for key in keys}
 
-    keys = ("BASE_URL", "API_KEY", "MODEL", "LLM_PROVIDER", "LLM_TIMEOUT_SECONDS", "ASSESSMENT_TIMEOUT_SECONDS")
-    values = {key: (os.environ.get(key, file_values.get(key)) or "").strip() for key in keys}
+
+def turn_budget(kind: TurnKind, env_file: Path = Path(".env")) -> TurnBudget:
+    started = monotonic()
+    default = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS if kind == "assessment" else DEFAULT_CHAT_TIMEOUT_SECONDS
+    name = f"{kind.upper()}_TIMEOUT_SECONDS"
+    return TurnBudget(kind, _timeout_seconds(_settings(env_file, name)[name], name, default), started)
+
+
+@contextmanager
+def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient]:
+    values = _settings(env_file, "BASE_URL", "API_KEY", "MODEL", "LLM_PROVIDER",
+                       "LLM_TIMEOUT_SECONDS", "ASSESSMENT_TIMEOUT_SECONDS", "CHAT_TIMEOUT_SECONDS")
     provider = values["LLM_PROVIDER"] or "openai"
     if provider not in {"openai", "anthropic"}:
         raise GatewayError("LLM_PROVIDER must be openai or anthropic.")
@@ -113,38 +128,55 @@ def model_client_from_env(env_file: Path = Path(".env")) -> Iterator[ModelClient
                                        DEFAULT_LLM_TIMEOUT_SECONDS)
     assessment_seconds = _timeout_seconds(values["ASSESSMENT_TIMEOUT_SECONDS"], "ASSESSMENT_TIMEOUT_SECONDS",
                                           DEFAULT_ASSESSMENT_TIMEOUT_SECONDS)
+    chat_seconds = _timeout_seconds(values["CHAT_TIMEOUT_SECONDS"], "CHAT_TIMEOUT_SECONDS",
+                                    DEFAULT_CHAT_TIMEOUT_SECONDS)
     timeout = httpx.Timeout(request_seconds, connect=min(45.0, request_seconds))
-    sdk = openai.OpenAI if provider == "openai" else anthropic.Anthropic
-    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as transport:
-        with sdk(
-            base_url=base_url,
-            api_key=values["API_KEY"],
-            timeout=timeout,
-            max_retries=0,
-            http_client=transport,
-        ) as client:
-            if isinstance(client, openai.OpenAI):
-                yield OpenAICompatible(client, values["MODEL"], assessment_timeout_seconds=assessment_seconds)
-            else:
-                yield AnthropicMessages(client, values["MODEL"], assessment_timeout_seconds=assessment_seconds)
-
-
-def _gateway_request(send: Callable[[], _Response]) -> _Response:
-    try:
+    sdk, adapter = ((openai.AsyncOpenAI, OpenAICompatible) if provider == "openai" else
+                    (anthropic.AsyncAnthropic, AnthropicMessages))
+    with asyncio.Runner() as runner:
+        transport = httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=timeout)
+        client = sdk(base_url=base_url, api_key=values["API_KEY"], timeout=timeout,
+                     max_retries=0, http_client=transport)
         try:
-            return send()
-        except (openai.APIStatusError, anthropic.APIStatusError) as error:
-            headers = error.response.headers
-            if error.status_code not in (502, 503, 529) or headers.get("x-should-retry") == "false":
-                raise
+            yield adapter(client, values["MODEL"], runner=runner, assessment_timeout_seconds=assessment_seconds,
+                          chat_timeout_seconds=chat_seconds)
+        finally:
+            runner.run(client.close())
+
+
+async def _gateway_request(
+    send: Callable[[httpx.Timeout], Awaitable[_Response]], configured_timeout: httpx.Timeout,
+) -> _Response:
+    def timeout() -> httpx.Timeout:
+        def cap(limit: float | None) -> float:
+            return request_seconds(limit if limit is not None else DEFAULT_LLM_TIMEOUT_SECONDS)
+        return httpx.Timeout(connect=cap(configured_timeout.connect), read=cap(configured_timeout.read),
+                             write=cap(configured_timeout.write), pool=cap(configured_timeout.pool))
+
+    try:
+        if request_expired():
+            raise TimeoutError
+        async with asyncio.timeout(request_seconds(float("inf"))):
             try:
-                delay = float(headers.get("retry-after", "0.5"))
-            except ValueError:
-                delay = -1
-            if not 0 <= delay <= 2:
-                raise
-            sleep(delay)
-            return send()
+                return await send(timeout())
+            except (openai.APIStatusError, anthropic.APIStatusError) as error:
+                headers = error.response.headers
+                if error.status_code not in (502, 503, 529) or headers.get("x-should-retry") == "false":
+                    raise
+                try:
+                    delay = float(headers.get("retry-after", "0.5"))
+                except ValueError:
+                    delay = -1
+                if not 0 <= delay <= 2:
+                    raise
+                if delay >= request_seconds(float("inf")):
+                    raise TimeoutError from None
+                await asyncio.sleep(delay)
+                if request_expired():
+                    raise TimeoutError
+                return await send(timeout())
+    except TimeoutError:
+        raise GatewayError("The available turn time could not fit the LLM request or retry.") from None
     except (openai.APIStatusError, anthropic.APIStatusError) as error:
         if error.status_code in (408, 504, 524):
             raise GatewayError(f"LLM API reported a timeout (HTTP {error.status_code}).") from None
@@ -160,11 +192,14 @@ def _gateway_request(send: Callable[[], _Response]) -> _Response:
 
 
 class OpenAICompatible:
-    def __init__(self, client: openai.OpenAI, model: str, *,
-                 assessment_timeout_seconds: float = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS):
+    def __init__(self, client: openai.AsyncOpenAI, model: str, *,
+                 runner: asyncio.Runner, assessment_timeout_seconds: float = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS,
+                 chat_timeout_seconds: float = DEFAULT_CHAT_TIMEOUT_SECONDS):
         self._client = client
+        self._runner = runner
         self.model = model
         self.assessment_timeout_seconds = assessment_timeout_seconds
+        self.chat_timeout_seconds = chat_timeout_seconds
 
     def complete(
         self,
@@ -199,9 +234,11 @@ class OpenAICompatible:
                 for tool in tools
             ]
 
-        response = _gateway_request(lambda: self._client.chat.completions.create(
-            model=self.model, messages=history, **options
-        ))
+        response = self._runner.run(_gateway_request(
+            lambda timeout: self._client.chat.completions.create(
+                model=self.model, messages=history, timeout=timeout, **options
+            ), self._client.timeout,
+        ), context=copy_context())
         if not isinstance(response, openai.types.chat.ChatCompletion) or not (
             isinstance(response.choices, list) and response.choices
         ):
@@ -231,11 +268,14 @@ class OpenAICompatible:
 
 
 class AnthropicMessages:
-    def __init__(self, client: anthropic.Anthropic, model: str, *,
-                 assessment_timeout_seconds: float = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS):
+    def __init__(self, client: anthropic.AsyncAnthropic, model: str, *,
+                 runner: asyncio.Runner, assessment_timeout_seconds: float = DEFAULT_ASSESSMENT_TIMEOUT_SECONDS,
+                 chat_timeout_seconds: float = DEFAULT_CHAT_TIMEOUT_SECONDS):
         self._client = client
+        self._runner = runner
         self.model = model
         self.assessment_timeout_seconds = assessment_timeout_seconds
+        self.chat_timeout_seconds = chat_timeout_seconds
 
     def complete(
         self,
@@ -271,9 +311,11 @@ class AnthropicMessages:
                 for tool in tools
             ]
 
-        response = _gateway_request(lambda: self._client.messages.create(
-            model=self.model, max_tokens=4096, messages=history, **options
-        ))
+        response = self._runner.run(_gateway_request(
+            lambda timeout: self._client.messages.create(
+                model=self.model, max_tokens=4096, messages=history, timeout=timeout, **options
+            ), self._client.timeout,
+        ), context=copy_context())
         if not isinstance(response, anthropic.types.Message) or not isinstance(response.content, list):
             raise GatewayError("LLM API returned an invalid response.")
 

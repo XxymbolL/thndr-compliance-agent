@@ -166,3 +166,30 @@ def test_security_uses_repo_paths_in_precedence_order():
         "/repos/openai/whisper/contents/.github/SECURITY.md",
         "/repos/openai/whisper/contents/SECURITY.md",
     ]
+
+
+def test_github_deadline_cancels_resolution():
+    import asyncio
+    from time import monotonic
+
+    from thndr_compliance.timing import request_until
+
+    cancelled = []
+
+    async def stall(request):
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            cancelled.append(request.url.path)
+            raise
+
+    repository = parse_repository_url("https://github.com/example/research")
+    with asyncio.Runner() as runner:
+        transport = httpx.AsyncClient(transport=httpx.MockTransport(stall))
+        try:
+            github = GitHubClient(transport, runner=runner)
+            with request_until(monotonic() + 0.15), pytest.raises(GitHubError, match="did not respond in time"):
+                github.resolve(repository)
+        finally:
+            runner.run(transport.aclose())
+    assert cancelled == ["/repos/example/research"]

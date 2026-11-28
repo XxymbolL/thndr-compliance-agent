@@ -1,9 +1,14 @@
+import asyncio
 import json
+from contextlib import contextmanager
+from time import monotonic
 
 import anthropic
 import httpx
 import openai
 import pytest
+
+from thndr_compliance.timing import request_until
 
 from thndr_compliance.llm import (
     AnthropicMessages,
@@ -19,9 +24,21 @@ TOOL = Tool("read_code", "Read a local value.", {"type": "object", "properties":
 PROMPT = PromptMessage("user", "Read the code.")
 
 
+@contextmanager
+def open_sdk(sdk_type, **options):
+    with asyncio.Runner() as runner:
+        options.setdefault("timeout", httpx.Timeout(10))
+        client = sdk_type(**options)
+        try:
+            yield client, runner
+        finally:
+            runner.run(client.close())
+
+
 @pytest.fixture
 def local_config(tmp_path, monkeypatch):
-    for name in ("LLM_PROVIDER", "BASE_URL", "API_KEY", "MODEL", "LLM_TIMEOUT_SECONDS", "ASSESSMENT_TIMEOUT_SECONDS"):
+    for name in ("LLM_PROVIDER", "BASE_URL", "API_KEY", "MODEL", "LLM_TIMEOUT_SECONDS",
+                 "ASSESSMENT_TIMEOUT_SECONDS", "CHAT_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
     return tmp_path / ".env"
 
@@ -120,12 +137,12 @@ def test_chat_completions_tool_round_trip():
             },
         )
 
-    with openai.OpenAI(
+    with open_sdk(openai.AsyncOpenAI,
         base_url="http://gateway.test/v1",
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(reply)),
-    ) as sdk:
-        route = OpenAICompatible(sdk, "mac")
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ) as (sdk, runner):
+        route = OpenAICompatible(sdk, "mac", runner=runner)
         assistant = route.complete([PROMPT], tools=[TOOL])
         (call,) = assistant.tool_calls
         assert call.name == TOOL.name
@@ -174,12 +191,12 @@ def test_anthropic_groups_tool_results_and_preserves_assistant_content():
             },
         )
 
-    with anthropic.Anthropic(
+    with open_sdk(anthropic.AsyncAnthropic,
         base_url="http://gateway.test",
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(reply)),
-    ) as sdk:
-        route = AnthropicMessages(sdk, "claude-test")
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ) as (sdk, runner):
+        route = AnthropicMessages(sdk, "claude-test", runner=runner)
         messages = [PromptMessage("system", "Use the evidence."), PROMPT]
         assistant = route.complete(messages, tools=[TOOL])
         assert [json.loads(call.arguments) for call in assistant.tool_calls] == [
@@ -194,19 +211,19 @@ def test_anthropic_groups_tool_results_and_preserves_assistant_content():
 
 @pytest.mark.parametrize(
     ("sdk_type", "adapter"),
-    [(openai.OpenAI, OpenAICompatible), (anthropic.Anthropic, AnthropicMessages)],
+    [(openai.AsyncOpenAI, OpenAICompatible), (anthropic.AsyncAnthropic, AnthropicMessages)],
 )
 def test_gateway_error_omits_upstream_body(sdk_type, adapter):
     def reject(_request):
         return httpx.Response(401, json={"error": {"message": "private upstream details"}})
 
-    with sdk_type(
+    with open_sdk(sdk_type,
         base_url="http://gateway.test",
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(reject)),
-    ) as sdk:
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reject)),
+    ) as (sdk, runner):
         with pytest.raises(GatewayError, match=r"^LLM API returned HTTP 401\.$"):
-            adapter(sdk, "model").complete([PROMPT])
+            adapter(sdk, "model", runner=runner).complete([PROMPT])
 
 
 @pytest.mark.parametrize(
@@ -220,18 +237,18 @@ def test_unusable_completion_returns_a_safe_gateway_error(payload):
     def reply(_request):
         return httpx.Response(200, json=payload)
 
-    with openai.OpenAI(
+    with open_sdk(openai.AsyncOpenAI,
         base_url="http://gateway.test/v1",
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(reply)),
-    ) as sdk:
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    ) as (sdk, runner):
         with pytest.raises(GatewayError, match=r"^LLM API returned an invalid response\.$"):
-            OpenAICompatible(sdk, "mac").complete([PROMPT])
+            OpenAICompatible(sdk, "mac", runner=runner).complete([PROMPT])
 
 
 @pytest.mark.parametrize(
     ("sdk_type", "adapter"),
-    [(openai.OpenAI, OpenAICompatible), (anthropic.Anthropic, AnthropicMessages)],
+    [(openai.AsyncOpenAI, OpenAICompatible), (anthropic.AsyncAnthropic, AnthropicMessages)],
 )
 @pytest.mark.parametrize(("failure", "message"), [
     (httpx.ReadTimeout, "LLM_TIMEOUT_SECONDS"),
@@ -246,24 +263,24 @@ def test_llm_timeout_reports_which_boundary_failed(sdk_type, adapter, failure, m
             return httpx.Response(failure, json={"error": {"message": "private upstream details"}})
         raise failure("private upstream details", request=request)
 
-    with sdk_type(
+    with open_sdk(sdk_type,
         base_url="http://gateway.test", api_key="test-key", max_retries=0,
-        http_client=httpx.Client(transport=httpx.MockTransport(reject)),
-    ) as sdk:
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reject)),
+    ) as (sdk, runner):
         with pytest.raises(GatewayError, match=message) as captured:
-            adapter(sdk, "model").complete([PROMPT])
+            adapter(sdk, "model", runner=runner).complete([PROMPT])
     assert "private upstream details" not in str(captured.value)
 
 
 @pytest.mark.parametrize(
     ("sdk_type", "adapter", "path", "success"),
     [
-        (openai.OpenAI, OpenAICompatible, "/v1/chat/completions", {
+        (openai.AsyncOpenAI, OpenAICompatible, "/v1/chat/completions", {
             "id": "completion", "object": "chat.completion", "created": 1, "model": "test",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "Verified."},
                          "finish_reason": "stop"}],
         }),
-        (anthropic.Anthropic, AnthropicMessages, "/v1/messages", {
+        (anthropic.AsyncAnthropic, AnthropicMessages, "/v1/messages", {
             "id": "msg_example", "type": "message", "role": "assistant", "model": "test",
             "content": [{"type": "text", "text": "Verified."}], "stop_reason": "end_turn",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -282,7 +299,10 @@ def test_retries_a_transient_gateway_response_once(
 ):
     payloads = []
     delays = []
-    monkeypatch.setattr("thndr_compliance.llm.sleep", delays.append)
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("thndr_compliance.llm.asyncio.sleep", sleep)
 
     def respond(request):
         assert request.url.path == path
@@ -291,10 +311,10 @@ def test_retries_a_transient_gateway_response_once(
             return httpx.Response(status, headers=headers, json={"error": {"message": "upstream details"}})
         return httpx.Response(200, json=success)
 
-    base_url = "http://gateway.test/v1" if sdk_type is openai.OpenAI else "http://gateway.test"
-    with sdk_type(base_url=base_url, api_key="test-key", max_retries=0,
-                  http_client=httpx.Client(transport=httpx.MockTransport(respond))) as sdk:
-        model = adapter(sdk, "test")
+    base_url = "http://gateway.test/v1" if sdk_type is openai.AsyncOpenAI else "http://gateway.test"
+    with open_sdk(sdk_type,base_url=base_url, api_key="test-key", max_retries=0,
+                  http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond))) as (sdk, runner):
+        model = adapter(sdk, "test", runner=runner)
         if attempts == 2 and not persistent:
             assert model.complete([PROMPT], tools=[TOOL]).content == "Verified."
         else:
@@ -303,3 +323,33 @@ def test_retries_a_transient_gateway_response_once(
 
     assert payloads == [payloads[0]] * attempts
     assert delays == ([float(headers.get("retry-after", 0.5))] if attempts == 2 else [])
+
+
+
+@pytest.mark.parametrize(("sdk_type", "adapter"), [
+    (openai.AsyncOpenAI, OpenAICompatible), (anthropic.AsyncAnthropic, AnthropicMessages),
+])
+@pytest.mark.parametrize("retry", [False, True])
+def test_turn_deadline_cancels_request_and_prevents_late_retry(sdk_type, adapter, retry):
+    calls = []
+    cancelled = []
+
+    async def respond(request):
+        calls.append(request)
+        if retry:
+            return httpx.Response(503, headers={"retry-after": "1"})
+        try:
+            await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    with open_sdk(sdk_type, base_url="http://gateway.test", api_key="test-key", max_retries=0,
+                  http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond))) as (sdk, runner):
+        model = adapter(sdk, "test", runner=runner)
+        with request_until(monotonic() + 0.08), pytest.raises(GatewayError, match="available turn time"):
+            model.complete([PROMPT])
+
+    assert len(calls) == 1
+    assert 0 < calls[0].extensions["timeout"]["read"] <= 0.08
+    assert cancelled == ([] if retry else [True])

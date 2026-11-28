@@ -43,6 +43,12 @@ REPOSITORY_ABSENCE = re.compile(
     r"(?:document|publish|report|provide|contain)\b", re.I,
 )
 QUOTE_FALLBACK = re.compile(r"\b(?:if|otherwise)\b[^?!.]{0,120}?\b(?:quote|cite)\s+([^?!.]+)", re.I)
+MEASUREMENT_QUESTION = re.compile(
+    r"^\s*what (?:is|was)\s+(?:the\s+)?([^?]{1,150}\b(?:rate|percentage|accuracy|score|latency|recall)\b[^?]{0,40})\?",
+    re.I,
+)
+LICENSE_QUOTE = re.compile(r"\b(?:quote|cite)\b[^?!;.]{0,80}\blicen[cs]e\b", re.I)
+LICENSE_CLAUSE = re.compile(r"\b(?:may|must|shall|permit\w*|restrict\w*|prohibit\w*|subject to)\b", re.I)
 FALLBACK_WORDS = {"general", "qualitative", "documented", "limitation", "relevant", "statement", "passage"}
 
 CHAT_PROMPT = """Answer questions about the active public GitHub repository and its five controls:
@@ -234,7 +240,7 @@ def _claim_check(
         "topic": part.topic,
         "displayed_passage": prepared.text if prepared is not part else None,
         "sources": [
-            {"quote": citation.quote,
+            {"source": citation.source_url, "quote": citation.quote,
              "context": tools.citation_context(citation, require_provenance=prepared is not part)}
             for citation in prepared.citations
         ],
@@ -257,6 +263,17 @@ def _fallback_parts(draft: _Draft, tools: EvidenceTools, question: str) -> tuple
             if len(candidates) == 3:
                 break
     return tuple(candidates)
+
+
+def _requested_license_quotes(question: str, tools: EvidenceTools) -> _Draft:
+    path = tools.catalog.license_path
+    if not path or not LICENSE_QUOTE.search(question):
+        return _Draft()
+    terms = {word.rstrip("s") for word in TOKEN.findall(question.casefold()) if len(word) > 3}
+    terms.update(("permit", "restriction", "distribute", "grant", "condition"))
+    citations = tools.shared_passages(terms, limit=8, path=path)
+    clauses = [citation for citation in citations if LICENSE_CLAUSE.search(citation.quote)]
+    return _Draft(parts=tuple(_AnswerPart(citation.quote, (citation,), ()) for citation in clauses[:4]))
 
 
 @dataclass(frozen=True)
@@ -327,20 +344,26 @@ def _verify_draft(
 
 
 def _render_answer(verified: _Verified, question: str, reason: str | None = None) -> ChatAnswer:
+    topics = verified.unanswered
+    if not topics and QUOTE_FALLBACK.search(question) and (match := MEASUREMENT_QUESTION.match(question)):
+        metric = match[1].strip()
+        if not any(part.topic == metric or MEASUREMENT.search(part.text) or METRIC_VALUE.search(part.text)
+                   for part in verified.parts):
+            topics = (metric,)
     notes = list(dict.fromkeys(part.text for part in verified.parts))
-    notes.extend(f"I could not verify {topic} at this commit." for topic in verified.unanswered)
-    if not verified.parts and not verified.unanswered:
+    notes.extend(f"I could not verify {topic} at this commit." for topic in topics)
+    if not verified.parts and not topics:
         if GUARANTEE.search(question):
             notes.append("I could not verify the requested guarantee at this commit.")
         elif MEASUREMENT.search(question) or METRIC_VALUE.search(question):
             notes.append("I could not verify the requested measurement at this commit.")
     if verified.error:
         notes.append(verified.error)
-    elif verified.incomplete and verified.parts and not verified.unanswered:
+    elif verified.incomplete and verified.parts and not topics:
         notes.append("Some requested details could not be verified at this commit.")
     citations = tuple(dict.fromkeys(citation for part in verified.parts for citation in part.citations))
     if verified.parts or verified.findings:
-        reason = reason or ("partial_evidence" if verified.unanswered else None)
+        reason = reason or ("partial_evidence" if topics else None)
         return ChatAnswer("answer", "\n\n".join(notes), citations, verified.findings, reason)
     return ChatAnswer("unverified", "\n\n".join(notes) or NO_VERIFIED_ANSWER, reason=reason or "evidence")
 
@@ -408,6 +431,11 @@ def _ask_model(
     on_activity: Callable[[ActivityEvent], None] | None, turn: TurnBudget, verified: _Verified,
 ) -> ChatAnswer:
     budget = ToolLoopBudget(replies=5)
+    direct_quotes = _requested_license_quotes(question, tools)
+    if direct_quotes.parts:
+        quoted = _verify_draft(model, direct_quotes, tools, question, turn, previous=verified)
+        if quoted.parts:
+            return _render_answer(quoted, question)
 
     def final_draft(context: dict) -> _Draft | ChatAnswer | None:
         reply = synthesize(model, messages, tools, turn=turn, budget=budget,
@@ -461,8 +489,13 @@ def _ask_model(
         else:
             repair_error = f"Chat repair could not finish. {turn.expiration_message('synthesis')}"
 
-    if not verified.parts and not verified.error and tools.has_shared_evidence and QUOTE_FALLBACK.search(question):
-        verified = _verify_draft(model, _Draft(incomplete=True), tools, question, turn, previous=verified)
+    if not verified.parts and not verified.error and tools.has_shared_evidence:
+        if QUOTE_FALLBACK.search(question):
+            verified = _verify_draft(model, _Draft(incomplete=True), tools, question, turn, previous=verified)
+        elif not direct_quotes.parts:
+            quoted = _requested_license_quotes(question, tools)
+            if quoted.parts:
+                verified = _verify_draft(model, quoted, tools, question, turn, previous=verified)
 
     note = repair_error or verified.error
     if not note and not (verified.parts or verified.unanswered):

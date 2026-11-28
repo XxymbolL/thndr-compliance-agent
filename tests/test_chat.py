@@ -476,7 +476,7 @@ def test_quote_fallback_can_use_shared_evidence_when_drafting_stops(draft_fails)
         answer = ask(model, tools, question)
 
     assert answer.status == "answer"
-    assert quote in answer.text and "could not be verified" in answer.text
+    assert quote in answer.text and "I could not verify Spanish hallucination rate" in answer.text
     assert len(tools.activity) == (1 if draft_fails else 3)
     assert len(model.requests) == (3 if draft_fails else 5)
     assert not model.requests[-1][1]
@@ -628,6 +628,9 @@ def test_detected_license_terms_are_readable_without_changing_formal_license_sta
         reference = {"evidence_id": license_hit["evidence_id"], "start_line": 1, "end_line": 1}
         warm_model = ScriptedModel([answer_reply(wording, reference), approvals(True)])
         warm_answer = ask(warm_model, tools, question, report=report)
+        quote_model = ScriptedModel([approvals(True)])
+        quoted = ask(quote_model, tools, f"{question} Quote the license terms.", report=report)
+        assert quoted.citations == answer.citations and not quote_model.requests[0][1]
         assert not any(isinstance(message, ToolResult) for message in warm_model.requests[0][0])
 
     assert "LICENSE" in listed["candidates"]
@@ -694,3 +697,18 @@ def test_expired_repair_keeps_verified_excerpt_finding_and_exact_unanswered_topi
     assert answer.citations[0].quote == quote
     assert "I could not verify Spanish hallucination rate at this commit." in answer.text
     assert "time budget expired" in answer.text
+
+
+
+def test_verified_fallback_names_measurement_when_the_draft_omits_unanswered():
+    quote = "The classifier sometimes misses very small objects."
+    question = "What is the small-object error rate? If unavailable, quote the general limitation."
+    model = ScriptedModel([
+        call("read_document", {"path": "model-card.md"}),
+        answer_reply(quote, source_ref("model-card.md")), approvals(True),
+    ])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
+
+    assert answer.citations[0].quote == quote
+    assert "I could not verify small-object error rate at this commit." in answer.text

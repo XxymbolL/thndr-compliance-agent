@@ -155,6 +155,10 @@ class EvidenceCatalog:
             self._rebuild_candidates()
         return self._license
 
+    @property
+    def license_path(self) -> str | None:
+        return self._license.path if self._license else None
+
     def _discover_license(self) -> None:
         if self._include_license:
             try:

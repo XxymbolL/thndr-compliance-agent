@@ -411,11 +411,13 @@ class EvidenceTools:
             permalink += f"-L{end}"
         return Citation(permalink, quote, kind)
 
-    def shared_passages(self, terms: set[str], *, limit: int) -> tuple[Citation, ...]:
+    def shared_passages(self, terms: set[str], *, limit: int, path: str | None = None) -> tuple[Citation, ...]:
         """Select matching lines only from evidence already shared in this turn."""
         terms = {term[:6] for term in terms}
         matches = []
         for key, source in self._seen.items():
+            if path is not None and source.path != path:
+                continue
             for number, line in enumerate(source.text.split("\n"), source.start_line):
                 if not 20 <= len(line.strip()) <= MAX_CITATION_CHARS or line.lstrip().startswith("#"):
                     continue

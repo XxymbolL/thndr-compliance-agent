@@ -6,8 +6,16 @@ Assess public GitHub repositories against five AI governance controls and ask fo
 
 The sample assessment found **4 PASS, 1 FAIL, and 0 UNKNOWN**. The Security check found no `SECURITY.md` at the supported paths.
 
-- [Markdown report](reports/whisper.md) · [PDF report](reports/whisper.pdf)
-- [Assessment screenshot](demo/whisper-assessment.png) · [Chat screenshot](demo/whisper-follow-up.png)
+[Markdown report](reports/whisper.md) · [PDF report](reports/whisper.pdf)
+
+![Whisper assessment showing five control results and document coverage](demo/whisper-assessment.png)
+
+<details>
+<summary>Chat demo</summary>
+
+![Follow-up question about Whisper with a cited answer](demo/whisper-follow-up.png)
+
+</details>
 
 ## Run locally
 

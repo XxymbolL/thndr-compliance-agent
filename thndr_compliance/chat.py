@@ -48,10 +48,12 @@ the question and are fully supported by their own source passages or canonical f
 scope, units, population and qualifications of measurements, including surrounding notes.
 Measurements that depend on incomplete referenced context cannot be verified. Verify
 licenses against actual clauses and require a canonical finding for a formal control decision.
-A missing policy does not establish a vulnerability. A claim of repository-wide absence needs a
-complete review of the relevant evidence. Accept a finding entry only if it directly answers a
-requested part. List all requested topics that the accepted entries cannot answer, as short
-phrases. Preserve a verified narrower answer when an exact value or stronger claim is unsupported."""
+A missing policy does not establish a vulnerability. When complete_document_review is false,
+reject claims that a value is absent from the entire repository. A missing value is unanswered
+even when the draft comments on its absence. For a draft that overstates the evidence, put the
+entry index in excerpt_only if its source quotes directly answer a narrower requested part.
+The app will show the exact quotes. Accept a finding entry when it directly answers the question.
+List all topics that the accepted entries or quotes cannot answer as short phrases."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,9 @@ class ChatDraft(BaseModel):
 class ChatReview(BaseModel):
     accepted: list[Annotated[int, Field(ge=0)]] = Field(
         max_length=11, description="Indices of entries that directly answer the question and are supported.",
+    )
+    excerpt_only: list[Annotated[int, Field(ge=0)]] = Field(
+        default_factory=list, max_length=11, description="Indices whose source quotes support a narrower answer.",
     )
     unanswered: list[Topic] = Field(
         default_factory=list, max_length=6, description="Brief topics that remain unanswered.",
@@ -141,6 +146,7 @@ def _verify(
         for index, part in enumerate(parts) if part is not None
     ]
     accepted = set()
+    excerpt_only = set()
     unanswered = draft.unanswered
     if checks:
         review = model.run(REVIEW_INSTRUCTIONS, json.dumps({
@@ -149,12 +155,21 @@ def _verify(
             "unanswered": draft.unanswered, "entries": checks,
         }), ChatReview, turn=turn, phase="verification", request_limit=2)
         accepted = set(review.accepted)
-        unanswered = review.unanswered
-    verified = [part for index, part in enumerate(parts) if part is not None and index in accepted]
+        excerpt_only = set(review.excerpt_only)
+        unanswered = list(dict.fromkeys([*unanswered, *review.unanswered]))
+    verified = []
+    for index, part in enumerate(parts):
+        if part is None:
+            continue
+        if index in excerpt_only and part.citations:
+            text = "\n\n".join(citation.quote for citation in part.citations)
+            verified.append(_AnswerPart(text, part.citations))
+        elif index in accepted:
+            verified.append(part)
     notes = list(dict.fromkeys(part.text for part in verified if part.text))
     if unanswered:
         notes.append("Could not verify the following at this commit.\n" + "\n".join(dict.fromkeys(unanswered)))
-    partial = bool(unanswered or len(verified) < len(parts))
+    partial = bool(unanswered or excerpt_only or len(verified) < len(parts))
     if not verified:
         return ChatAnswer("unverified", "\n\n".join(notes) or NO_VERIFIED_ANSWER, reason="evidence")
     if partial and not unanswered:

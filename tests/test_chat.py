@@ -107,3 +107,28 @@ def test_chat_uses_one_tool_free_recovery_after_an_invalid_draft():
         answer = ask(model, tools, "Where are the limitations listed?")
     assert phases == ["recovery", "verification"]
     assert answer.citations[0].source_url == SNAPSHOT.file_url("reports/eval.md", line=1)
+
+
+def test_chat_keeps_a_verified_excerpt_when_a_claim_overstates_the_evidence():
+    def reply(messages, info):
+        output = info.output_tools[0].name
+        if not info.function_tools:
+            return ModelResponse(parts=[ToolCallPart(output, {
+                "accepted": [], "excerpt_only": [0], "unanswered": ["the exact error rate"],
+            })])
+        if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            return ModelResponse(parts=[ToolCallPart("read_document", {"path": "reports/eval.md"})])
+        return ModelResponse(parts=[ToolCallPart(output, {
+            "status": "answer", "claims": [{
+                "text": "No error rate exists anywhere in the repository, but the report lists limitations.",
+                "citations": [{"evidence_id": "file:reports/eval.md"}],
+            }],
+        })])
+
+    with repo_transport() as transport, AgentRuntime(FunctionModel(reply)) as model:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT),
+                     "What was the error rate? What limitations are described?")
+    assert answer.coverage == "partial"
+    assert "Limitations are documented here." in answer.text
+    assert "the exact error rate" in answer.text
+    assert "anywhere" not in answer.text

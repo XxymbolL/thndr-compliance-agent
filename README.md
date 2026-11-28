@@ -54,7 +54,7 @@ python -m streamlit run app.py
 | Licensing | GitHub identifies the repository license as MIT or Apache 2.0. |
 | Model Documentation | A dedicated model card or a clearly labeled README model card section describes the model. |
 | AI Transparency | Repository documents state a specific intended use and at least one concrete limitation. |
-| Security | The first existing policy at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md` contains non-whitespace text. |
+| Security | The first existing file at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md` contains non-whitespace text. |
 
 **PASS** means evidence satisfies the criterion. **FAIL** means completed checks establish a gap. **UNKNOWN** means incomplete evidence or verification prevents a decision.
 

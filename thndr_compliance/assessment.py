@@ -15,7 +15,7 @@ from thndr_compliance.github import (
 
 DOCUMENTATION_CRITERION = "The repository contains a README with non-whitespace text."
 LICENSING_CRITERION = "The repository uses MIT or Apache 2.0."
-SECURITY_CRITERION = "The repository contains a security reporting policy."
+SECURITY_CRITERION = "A SECURITY.md file at a supported path contains non-whitespace text."
 APPROVED_LICENSES = {"MIT", "Apache-2.0"}
 Evidence = TypeVar("Evidence")
 
@@ -136,19 +136,19 @@ def assess_security(snapshot: RepositorySnapshot, evidence: DocumentEvidence | N
     if evidence is None:
         return Finding(
             "FAIL",
-            "The repository checks confirmed that a security reporting policy was absent at the assessed commit.",
+            "No SECURITY.md file was found at the supported paths for this commit.",
             remediation="Add SECURITY.md with instructions for reporting vulnerabilities.",
             missing_paths=SECURITY_PATHS,
             retest="Re-run the assessment at the commit that adds the policy.",
         )
-    for number, line in enumerate(evidence.text.splitlines(), start=1):
+    for number, line in enumerate(evidence.text.split("\n"), start=1):
         if line.strip():
             return Finding(
-                "PASS", "The repository contains a nonempty security policy at the assessed commit.",
+                "PASS", f"Found a nonempty {evidence.path} at the assessed commit.",
                 source_url=snapshot.file_url(evidence.path, line=number), excerpt=line.strip()[:200],
             )
     return Finding(
-        "FAIL", f"The security policy at {evidence.path} is empty.",
+        "FAIL", f"The file at {evidence.path} is empty or contains only whitespace.",
         source_url=snapshot.file_url(evidence.path),
         remediation="Add instructions for reporting security vulnerabilities.",
     )

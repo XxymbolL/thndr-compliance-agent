@@ -255,3 +255,19 @@ def test_source_reads_stay_in_inventory_and_limit_distinct_files_per_turn():
             catalog.read_source("../module.py")
         catalog.begin_turn()
         assert catalog.read_source(paths[4]).path == paths[4]
+
+
+@pytest.mark.parametrize("query", ["Please check DOCS/limitations.md.", "What limitation is documented?"])
+def test_document_search_prioritizes_matching_paths_within_the_read_budget(query):
+    documents = {f"docs/{index:02d}-notes.md": "Release checklist." for index in range(16)}
+    documents["docs/limitations.md"] = "One documented limitation is that accuracy drops in noisy rooms."
+    documents["README.md"] = "# Project"
+    with repo_transport(documents=documents) as transport:
+        catalog = EvidenceCatalog(GitHubClient(transport), SNAPSHOT)
+        hits = catalog.search(query)
+        coverage = catalog.coverage()
+
+    assert hits[0].path == "docs/limitations.md"
+    assert len(coverage.read) == 17
+    assert len(coverage.unread) == 1
+    assert not coverage.complete

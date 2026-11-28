@@ -18,9 +18,9 @@ flowchart LR
 
 1. Resolve a public repository's default branch to a commit. GitHub requests and source links use
    that revision. An explicit retry uses the same commit and can reuse previously retrieved evidence.
-2. Evaluate README, license allowlist, and security-policy presence in Python. Failed retrievals
-   yield `UNKNOWN`. Pydantic AI gathers evidence and returns typed proposals for Model Documentation
-   and AI Transparency.
+2. Check the README, license allowlist, and nonempty `SECURITY.md` in Python. Failed retrievals
+   yield `UNKNOWN`. Pydantic AI gathers evidence and returns typed proposals for Model
+   Documentation and AI Transparency.
 3. Resolve each proposed citation against lines shown to the model. A second, tool-free model
    request checks that the evidence supports the decision. A document-based `FAIL` requires a
    complete inventory and full review of the candidate documents.
@@ -34,10 +34,12 @@ flowchart LR
 - Pydantic AI supplies provider integration, typed outputs, and bounded tool calling. Python
   generates citation URLs, enforces repository scope, and interprets the rubric. Repository files
   and conversation history are treated as untrusted evidence.
-- Path matching keeps source retrieval bounded. Document search uses BM25. The catalog tracks
-  documents read in full and reports omissions, unreadable files, and discovery limits.
+- Path matching keeps source retrieval bounded. Document search ranks candidate paths before
+  fetching them, then uses BM25 to rank passages. The catalog tracks documents read in full
+  and reports omissions, unreadable files, and discovery limits.
 - One elapsed-time budget covers GitHub resolution, drafting, optional tool-free recovery, and
-  verification. Phase timings, expiry, and activity counts are logged locally.
+  verification. Assessment recovery uses a shorter prompt and a higher output cap. Output
+  truncation, phase timings, expiry, and activity counts are logged locally.
 - The UI, Markdown, and PDF render the same assessment. The report checks repository evidence
   against the assignment's five controls.
 

@@ -4,6 +4,7 @@ import posixpath
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -285,10 +286,20 @@ class EvidenceCatalog:
     def search(self, query: str, *, limit: int = 5) -> tuple[EvidenceChunk, ...]:
         if not query.strip() or len(query) > 500 or not 1 <= limit <= 10:
             raise ValueError("Supply a search query of up to 500 characters and a result limit from 1 to 10.")
+        terms = _path_terms(query)
+        paths = {word.removeprefix("./").rstrip(".") for word in re.findall(r"[\w./-]+", query.casefold())}
+
+        @cache
+        def priority(path: str) -> tuple[bool, int]:
+            normalized = path.casefold()
+            filename = normalized.rsplit("/", 1)[-1]
+            exact = normalized in paths or filename in paths
+            return not exact, -len(terms & _path_terms(normalized))
+
         pending = self.discover(include_license=True).unread
         while pending and self._can_read():
             try:
-                self.read(pending[0])
+                self.read(min(pending, key=priority))
             except GitHubError:
                 # Failed reads still count toward coverage and the read budget.
                 pass
@@ -332,7 +343,12 @@ class EvidenceCatalog:
                     self._candidates.add(path)
 
 
-def _unfenced_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
+def _path_terms(text: str) -> set[str]:
+    return {term.removesuffix("s") if len(term) > 3 and not term.endswith("ss") else term
+            for term in TOKEN.findall(text.casefold())}
+
+
+def unfenced_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
     fence = ""
     for index, line in enumerate(lines):
         marker = line.lstrip()[:3]
@@ -342,12 +358,17 @@ def _unfenced_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
             yield index, line
 
 
-def _markdown_headings(lines: list[str]) -> Iterator[tuple[int, int, str]]:
-    for index, line in _unfenced_lines(lines):
+def markdown_headings(lines: list[str]) -> Iterator[tuple[int, int, str]]:
+    previous_index = -2
+    previous_line = ""
+    for index, line in unfenced_lines(lines):
         if heading := ATX_HEADING.match(line):
             yield index, len(heading[1]), line
-        elif index and lines[index - 1].strip() and (underline := SETEXT_HEADING.fullmatch(line)):
-            yield index - 1, 1 if underline[1][0] == "=" else 2, f"{lines[index - 1]}\n{line}"
+        elif (previous_index == index - 1 and previous_line.strip()
+              and not ATX_HEADING.match(previous_line) and not SETEXT_HEADING.fullmatch(previous_line)
+              and (underline := SETEXT_HEADING.fullmatch(line))):
+            yield index - 1, 1 if underline[1][0] == "=" else 2, f"{previous_line}\n{line}"
+        previous_index, previous_line = index, line
 
 
 def _referenced_footnotes(lines: list[str], context: str) -> tuple[str, ...] | None:
@@ -355,7 +376,7 @@ def _referenced_footnotes(lines: list[str], context: str) -> tuple[str, ...] | N
     if not labels:
         return ()
     definitions = {}
-    for index, line in _unfenced_lines(lines):
+    for index, line in unfenced_lines(lines):
         definition = FOOTNOTE_DEFINITION.match(line)
         if not definition or (label := definition[1]) not in labels:
             continue
@@ -386,7 +407,7 @@ def source_context(text: str, start: int, end: int, quote: str) -> str:
 
     headings: list[tuple[int, str]] = []
     floor, ceiling = 0, len(lines)
-    for index, level, heading in _markdown_headings(lines):
+    for index, level, heading in markdown_headings(lines):
         if index >= end:
             ceiling = index
             break

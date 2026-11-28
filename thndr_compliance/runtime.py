@@ -15,7 +15,8 @@ from dotenv import dotenv_values
 from pydantic import BaseModel
 from pydantic_ai import Agent, Tool, UsageLimits
 from pydantic_ai.exceptions import (
-    AgentRunError, ModelHTTPError, ModelRequestTimeout, ModelTimeoutError, UsageLimitExceeded,
+    AgentRunError, ModelHTTPError, ModelRequestTimeout, ModelTimeoutError, OutputTokenLimitExceeded,
+    UsageLimitExceeded,
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
@@ -36,6 +37,10 @@ DEFAULT_CHAT_TIMEOUT_SECONDS = 90.0
 
 class GatewayError(RuntimeError):
     """An LLM failure safe to display to the user."""
+
+    def __init__(self, message: str, *, reason: str | None = None):
+        super().__init__(message)
+        self.reason = reason
 
 
 def _timeout_seconds(value: str, name: str, default: float) -> float:
@@ -81,13 +86,14 @@ class AgentRuntime:
     def run(
         self, instructions: str, prompt: str, output_type: type[Output], *,
         turn: TurnBudget, phase: Phase, tools: Sequence[Tool] = (),
-        request_limit: int = 1, validate: Callable[[Output], Output] | None = None,
+        request_limit: int = 1, max_tokens: int = 4_096,
+        validate: Callable[[Output], Output] | None = None,
     ) -> Output:
         agent = Agent(
             self.model, instructions=instructions, output_type=output_type, tools=tools,
             retries={"tools": 1, "output": int(request_limit > 1)},
             model_settings=ModelSettings(
-                timeout=self.timeout, request_timeout=self.timeout, max_tokens=4_096,
+                timeout=self.timeout, request_timeout=self.timeout, max_tokens=max_tokens,
             ),
         )
 
@@ -115,6 +121,12 @@ class AgentRuntime:
                 raise GatewayError(f"LLM API returned HTTP {error.status_code}.") from None
             except UsageLimitExceeded:
                 raise GatewayError("The model reached the request or tool limit.") from None
+            except OutputTokenLimitExceeded:
+                raise GatewayError(
+                    f"The model reached its output token limit before finishing "
+                    f"(requested cap {max_tokens:,} tokens).",
+                    reason="output_truncated",
+                ) from None
             except AgentRunError:
                 raise GatewayError("The model run did not return a usable response.") from None
 

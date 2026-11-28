@@ -244,7 +244,7 @@ def ask(
     except GatewayError as error:
         answer = ChatAnswer(
             "unverified", f"{NO_VERIFIED_ANSWER} {error}",
-            reason="budget" if turn.expired_phases else "model_unavailable",
+            reason=error.reason or ("budget" if turn.expired_phases else "model_unavailable"),
         )
     turn.record(snapshot.repository.full_name, snapshot.commit_sha,
                 {"answer": answer.coverage, "reason": answer.reason})

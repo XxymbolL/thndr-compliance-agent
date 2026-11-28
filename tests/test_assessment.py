@@ -143,18 +143,21 @@ def test_missing_license_and_policy_are_failed_controls():
         assert finding.remediation
 
 
-@pytest.mark.parametrize(("text", "status"), [
-    ("\nPlease let us know about a vulnerability at security@example.org.", "PASS"),
-    (" \n", "FAIL"),
+@pytest.mark.parametrize(("text", "status", "line"), [
+    ("\nPlease let us know about a vulnerability at security@example.org.", "PASS", 2),
+    ("# Security Policy\nTODO", "PASS", 1),
+    (" \n", "FAIL", None),
 ])
-def test_security_checks_for_a_nonempty_policy(text, status):
+def test_security_checks_for_a_nonempty_file(text, status, line):
     from thndr_compliance.assessment import assess_security
     from thndr_compliance.github import DocumentEvidence, RepositorySnapshot, parse_repository_url
 
     snapshot = RepositorySnapshot(parse_repository_url(REPO), "main", COMMIT)
     finding = assess_security(snapshot, DocumentEvidence(".github/SECURITY.md", text))
     assert finding.status == status
-    assert finding.source_url == snapshot.file_url(".github/SECURITY.md", line=2 if status == "PASS" else None)
+    if status == "PASS":
+        assert "nonempty .github/SECURITY.md" in finding.explanation
+    assert finding.source_url == snapshot.file_url(".github/SECURITY.md", line=line)
 
 
 def test_assessment_and_downloads_show_only_published_findings(monkeypatch):

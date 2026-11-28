@@ -1,8 +1,12 @@
-from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+import json
+
+import pytest
+from pydantic_ai.exceptions import OutputTokenLimitExceeded
+from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
 from test_evidence import SNAPSHOT, repo_transport
-from thndr_compliance.agent import run_assessment
+from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.github import GitHubClient
 from thndr_compliance.runtime import AgentRuntime
 
@@ -81,3 +85,107 @@ def test_malformed_assessment_output_preserves_objective_controls():
     assert [finding.status for _, _, finding in result.controls] == [
         "PASS", "PASS", "UNKNOWN", "UNKNOWN", "FAIL",
     ]
+
+
+def test_assessment_recovers_truncated_draft_without_duplicate_evidence():
+    def reply(messages, info):
+        output = info.output_tools[0]
+        if "accepted" in output.parameters_json_schema["properties"]:
+            return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
+
+        if info.function_tools:
+            assert info.model_settings["max_tokens"] == 4096
+            completed = {part.tool_name for message in messages for part in message.parts
+                         if isinstance(part, ToolReturnPart)}
+            if "search_repository_evidence" not in completed:
+                return ModelResponse(parts=[
+                    ToolCallPart("search_repository_evidence", {"query": "speech recognition"}),
+                ])
+            if "read_document" not in completed:
+                return ModelResponse(parts=[ToolCallPart("read_document", {"path": "model-card.md"})])
+            raise OutputTokenLimitExceeded("An incomplete provider response")
+
+        assert info.model_settings["max_tokens"] == 8192
+        prompt = next(part.content for message in messages for part in message.parts
+                      if isinstance(part, UserPromptPart))
+        context = json.loads(prompt)
+        assert context["complete_review"] is False
+        assert context["unresolved"] == ["model_documentation", "ai_transparency"]
+        assert "facts" not in context and "shared_findings" not in context
+        assert [source["evidence_id"] for source in context["sources"]] == ["file:model-card.md"]
+        return ModelResponse(parts=[ToolCallPart(output.name, {
+            "model_documentation": {"status": "PASS", "citations": [{
+                "evidence_id": "file:model-card.md", "start_line": 1, "end_line": 1, "kind": "model_card",
+            }]},
+            "ai_transparency": {"status": "UNKNOWN"},
+        })])
+
+    with repo_transport(objective=True, documents={
+        "README.md": "# Demo", "model-card.md": "A sequence-to-sequence model for speech recognition.",
+    }) as transport, AgentRuntime(FunctionModel(reply)) as model:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    finding = result.controls[2][2]
+    assert finding.status == "PASS"
+    assert finding.source_url == SNAPSHOT.file_url("model-card.md", line=1)
+
+
+@pytest.mark.parametrize("truncated_phase", ["drafting", "recovery", "verification"])
+def test_assessment_reports_persistent_truncation(truncated_phase):
+    def reply(messages, info):
+        output = info.output_tools[0]
+        if "accepted" in output.parameters_json_schema["properties"]:
+            if truncated_phase == "verification":
+                raise OutputTokenLimitExceeded("An incomplete provider response")
+            return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
+        if not info.function_tools or truncated_phase == "drafting":
+            raise OutputTokenLimitExceeded("An incomplete provider response")
+        if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            return ModelResponse(parts=[ToolCallPart("read_document", {"path": "model-card.md"})])
+        def cite(line, kind):
+            return {"evidence_id": "file:model-card.md", "start_line": line, "end_line": line, "kind": kind}
+
+        decisions = {"model_documentation": {"status": "PASS", "citations": [cite(1, "model_card")]}}
+        if truncated_phase == "verification":
+            decisions["ai_transparency"] = {
+                "status": "PASS", "citations": [cite(2, "intended_use"), cite(3, "limitation")],
+            }
+        return ModelResponse(parts=[ToolCallPart(output.name, decisions)])
+
+    with repo_transport(objective=True, documents={
+        "README.md": "# Demo",
+        "model-card.md": "An encoder-decoder model for speech recognition.\n"
+                         "Intended for speech transcription.\nAccuracy drops in noisy rooms.",
+    }) as transport, AgentRuntime(FunctionModel(reply)) as model:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    objective = (*result.controls[:2], result.controls[-1])
+    assert [finding.status for _, _, finding in objective] == ["PASS", "PASS", "FAIL"]
+    card, transparency = (finding for _, _, finding in result.controls[2:4])
+    if truncated_phase == "recovery":
+        assert card.status == "PASS"
+    else:
+        assert card.status == "UNKNOWN"
+        assert card.reason == "output_truncated"
+        assert "output token limit" in card.explanation
+    assert transparency.status == "UNKNOWN"
+    assert transparency.reason == "output_truncated"
+    assert "output token limit" in transparency.explanation
+
+
+@pytest.mark.parametrize(("text", "line_range", "supported"), [
+    ("Model Card\n----------\nA model for speech recognition.", (3, 3), True),
+    ("## Model Card\nA model for speech recognition.", (2, 2), True),
+    ("Model Card\n----------", (1, 2), False),
+    ("Model Card\n----------\n\nOther Notes\n-----------\nUnrelated text.", (6, 6), False),
+    ("Model Card\n----------\n```\nA model for speech recognition.\n```", (4, 4), False),
+])
+def test_readme_model_card_citations_stay_within_the_section(text, line_range, supported):
+    with repo_transport(documents={"README.md": text}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        tools.read_document("README.md")
+        citation = tools.citation({
+            "evidence_id": "file:README.md", "kind": "model_card",
+            "start_line": line_range[0], "end_line": line_range[1],
+        })
+    assert (citation is not None) == supported

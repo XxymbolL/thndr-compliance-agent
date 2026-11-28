@@ -12,7 +12,7 @@ CITATION_LABELS = {"model_card": "Model card", "intended_use": "Intended use", "
 COVERAGE_DESCRIPTION = "Applies to Model Documentation and AI Transparency on this assessment run."
 SCOPE_AND_METHOD = (
     "The Thndr repository rubric evaluates five controls against public evidence at the assessed commit. "
-    "Security scope covers reporting policies inside the assessed repository.",
+    "Security checks the first existing SECURITY.md at the supported paths for non-whitespace text.",
     "Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews "
     "Model Documentation and AI Transparency. Python verifies citations at the assessed commit and requires "
     "full document review before publishing an absence-based finding.",

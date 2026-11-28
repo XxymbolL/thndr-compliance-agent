@@ -38,8 +38,8 @@ flowchart LR
   fetching them, then uses BM25 to rank passages. The catalog tracks documents read in full
   and reports omissions, unreadable files, and discovery limits.
 - One elapsed-time budget covers GitHub resolution, drafting, optional tool-free recovery, and
-  verification. Assessment recovery uses a shorter prompt and a higher output cap. Output
-  truncation, phase timings, expiry, and activity counts are logged locally.
+  verification. Assessment recovery uses a shorter prompt. Recovery and verification have an
+  8,192-token output cap. Truncation, phase timings, expiry, and activity counts are logged locally.
 - The UI, Markdown, and PDF render the same assessment. The report checks repository evidence
   against the assignment's five controls.
 

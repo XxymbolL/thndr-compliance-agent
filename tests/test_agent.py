@@ -91,6 +91,7 @@ def test_assessment_recovers_truncated_draft_without_duplicate_evidence():
     def reply(messages, info):
         output = info.output_tools[0]
         if "accepted" in output.parameters_json_schema["properties"]:
+            assert info.model_settings["max_tokens"] == 8192
             return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
 
         if info.function_tools:

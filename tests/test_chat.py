@@ -465,11 +465,10 @@ def test_quote_fallback_can_use_shared_evidence_when_drafting_stops(draft_fails)
     question = "What is the Spanish hallucination rate? If unavailable, quote the general hallucination limitation."
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
-        *([GatewayError("The draft request timed out.")] if draft_fails else [
+        *([GatewayError("The draft request timed out."), approvals(True)] if draft_fails else [
             call("list_candidate_documents"), call("list_candidate_documents"),
-            ModelReply('{"status":"unverified"}'),
+            approvals(True), ModelReply('{"status":"unverified"}'),
         ]),
-        approvals(True),
     ])
     with repo_transport(extra_documents={"model-card.md": quote}) as transport:
         tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
@@ -587,8 +586,8 @@ def test_qualitative_fallback_can_be_verified_without_successful_chat_repair(has
     model = ScriptedModel([
         call("read_document", {"path": "model-card.md"}),
         ModelReply(json.dumps(draft)),
-        approvals(True) if has_unanswered_topic else GatewayError("Temporary model failure during repair."),
         approvals(True),
+        *([] if has_unanswered_topic else [GatewayError("Temporary model failure during repair.")]),
     ])
     with repo_transport(extra_documents={"model-card.md": quote}) as transport:
         answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question)
@@ -750,7 +749,7 @@ def test_cached_license_quotes_preserve_the_spdx_part(remaining_response, monkey
         else:
             reply = ModelReply('{"status":"unverified"}')
         model_type = ExpiredDraft if remaining_response == "timeout" else ScriptedModel
-        replies = [reply, approvals(True)] if remaining_response == "finding" else [reply, reply, approvals(True)]
+        replies = [reply, approvals(True)] if remaining_response != "timeout" else [reply, reply, approvals(True)]
         model = model_type(replies)
         answer = ask(model, tools, question, report=report if remaining_response == "finding" else None, turn=turn)
 
@@ -775,6 +774,7 @@ def test_compound_license_draft_reserves_time_for_verification(monkeypatch, slow
     from thndr_compliance.timing import TurnBudget
 
     elapsed = 0.0
+    turn = TurnBudget("chat", 90, started=0)
     clause = "You may redistribute the model weights under these conditions."
     status_explanation = "GitHub did not identify an SPDX license for the detected file."
     question = "Quote the license terms for redistribution. Does the repository meet the approved SPDX list?"
@@ -807,11 +807,12 @@ def test_compound_license_draft_reserves_time_for_verification(monkeypatch, slow
         tools.begin_turn(chat=True)
         tools.catalog.read("LICENSE")
         model = SlowVerifier([])
-        answer = ask(model, tools, question, report=report, turn=TurnBudget("chat", 90, started=0))
+        answer = ask(model, tools, question, report=report, turn=turn)
 
     assert [bool(available_tools) for _, available_tools in model.requests] == [True, False]
     checks = json.loads(model.requests[-1][0][-1].content)
     assert clause in answer.text
+    assert answer.coverage == "complete"
     assert [(finding.control, finding.status) for finding in answer.findings] == [("Licensing", "UNKNOWN")]
     if slow_phase == "verification":
         assert {check["claim"] for check in checks} == {clause, status_explanation}
@@ -821,3 +822,86 @@ def test_compound_license_draft_reserves_time_for_verification(monkeypatch, slow
         assert [check["claim"] for check in checks] == [clause]
         assert "drafting time budget expired" in answer.text
         assert answer.reason == "budget"
+        assert turn.expired_phases == {"drafting"}
+
+
+def test_cold_fallback_is_verified_before_synthesis_expires(monkeypatch, caplog):
+    from thndr_compliance.timing import TurnBudget
+
+    elapsed = 0.0
+    quote = "The classifier sometimes misclassifies very small objects."
+    topic = "small-object misclassification rate"
+    question = f"What is the {topic}? If unavailable, quote the general misclassification limitation."
+
+    class SlowSynthesis(ScriptedModel):
+        def complete(self, messages, *, tools=()):
+            nonlocal elapsed
+            self.requests.append((tuple(messages), tuple(tools)))
+            if tools:
+                if len(self.requests) == 1:
+                    return call("read_document", {"path": "model-card.md"})
+                elapsed = 54
+                return ModelReply('{"status":"unverified"}')
+            if "Use references already shared" in messages[-1].content:
+                elapsed = 72
+                return ModelReply('{"status":"unverified"}')
+            if elapsed >= 72:
+                elapsed = 90
+            else:
+                elapsed += 5
+            return approvals(True)
+
+    monkeypatch.setattr("thndr_compliance.timing.monotonic", lambda: elapsed)
+    caplog.set_level("INFO", logger="thndr_compliance")
+    turn = TurnBudget("chat", 90, started=0)
+    model = SlowSynthesis([])
+    with repo_transport(extra_documents={"model-card.md": quote}) as transport:
+        answer = ask(model, EvidenceTools(GitHubClient(transport), SNAPSHOT), question, turn=turn)
+
+    assert any("'answer': 'partial'" in message for message in caplog.messages)
+    assert turn.expired_phases == {"drafting", "synthesis"}
+    assert [citation.quote for citation in answer.citations] == [quote]
+    assert f"I could not verify {topic} at this commit." in answer.text
+    assert json.loads(model.requests[2][0][-1].content)[0]["fallback"]
+
+
+def test_saved_spdx_unknown_clears_only_the_duplicate_status_gap(caplog):
+    from thndr_compliance.agent import run_assessment
+
+    quote = "You may redistribute the model weights under these conditions."
+    status_topic = "Does the repository meet the approved SPDX list"
+    question = f"Quote the license terms for redistribution. {status_topic}?"
+    caplog.set_level("INFO", logger="thndr_compliance")
+    with repo_transport(objective=True, extra_documents={"LICENSE": quote}, license_spdx="NOASSERTION") as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
+        report = run_assessment(github, SNAPSHOT, None, tools=tools)
+        tools.begin_turn(chat=True)
+        tools.catalog.read("LICENSE")
+        model = ScriptedModel([ModelReply(json.dumps({"status": "unverified", "unanswered": [status_topic]})),
+                               approvals(True)])
+        answer = ask(model, tools, question, report=report)
+
+    assert [(finding.control, finding.status) for finding in answer.findings] == [("Licensing", "UNKNOWN")]
+    assert answer.citations[0].quote == quote
+    assert status_topic not in answer.text
+    assert any("'answer': 'complete'" in message and "expired_phases=[]" in message for message in caplog.messages)
+
+
+def test_redistribution_quote_leaves_the_copyright_owner_unanswered(caplog):
+    quote = "You may redistribute the model weights under these terms and conditions."
+    owner_topic = "identify the copyright owner"
+    question = f"Quote the redistribution terms and conditions from the license and {owner_topic}."
+    caplog.set_level("INFO", logger="thndr_compliance")
+    with repo_transport(objective=True, extra_documents={"LICENSE": quote}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        tools.begin_turn(chat=True)
+        tools.catalog.read("LICENSE")
+        hit = tools.catalog.search_cached("redistribute the model weights", limit=1)[0]
+        reply = answer_reply(quote, {"evidence_id": hit.evidence_id, "start_line": 1, "end_line": 1})
+        answer = ask(ScriptedModel([reply, approvals(True)]), tools, question)
+
+    assert [citation.quote for citation in answer.citations] == [quote]
+    assert owner_topic in answer.text
+    assert "conditions from the license" not in answer.text
+    assert any("'answer': 'partial'" in message and "expired_phases=[]" in message for message in caplog.messages)

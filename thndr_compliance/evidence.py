@@ -20,6 +20,7 @@ from thndr_compliance.retrieval import TOKEN, BM25Index, EvidenceChunk
 
 TEXT_EXTENSIONS = {".adoc", ".htm", ".html", ".markdown", ".md", ".mdx", ".rst", ".txt"}
 UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".rtf"}
+DOCUMENTATION_DIRECTORIES = {"doc", "docs", "documentation"}
 EXTENSIONLESS_DOC = re.compile(r"(?:readme|limitations?|intended[-_ ]?use|usage|documentation)", re.I)
 MODEL_CARD = re.compile(r"(?:^|[-_ .])model[-_ .]?cards?(?=$|[-_ .])", re.IGNORECASE)
 MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
@@ -38,6 +39,7 @@ class Coverage:
     unread: tuple[str, ...]
     unavailable: tuple[tuple[str, str], ...]
     issues: tuple[str, ...]
+    excluded_notebooks: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -51,10 +53,15 @@ class ReviewCoverage:
     unreviewed: tuple[str, ...]
     unavailable: tuple[tuple[str, str], ...]
     issues: tuple[str, ...]
+    excluded_notebooks: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
         return not (self.partial or self.unreviewed or self.unavailable or self.issues)
+
+    @property
+    def covers_all_documents(self) -> bool:
+        return self.complete and not self.excluded_notebooks
 
     def blocker(self) -> str:
         parts = []
@@ -76,6 +83,7 @@ class ReviewCoverage:
             ("Not reviewed", self.unreviewed),
             ("Unavailable from GitHub", tuple(f"{path} — {reason}" for path, reason in self.unavailable)),
             ("Discovery and limits", self.issues),
+            ("Outside document review scope", self.excluded_notebooks),
         )
         return tuple((label, items) for label, items in sections if items)
 
@@ -95,6 +103,7 @@ class EvidenceCatalog:
         self._readme_error: str | None = None
         self._candidates: set[str] = set()
         self._documents: dict[str, DocumentEvidence] = {}
+        self._document_links: dict[str, tuple[str, ...]] = {}
         self._unavailable: dict[str, str] = {}
         self._unsupported: tuple[str, ...] = ()
         self._index: BM25Index | None = None
@@ -108,6 +117,7 @@ class EvidenceCatalog:
         self._github = github
         if snapshot != self.snapshot:
             self.snapshot = snapshot
+            self._document_links.clear()
             self._rebuild_candidates()
 
     def begin_turn(self, *, retry_failed: bool = False, include_license: bool = False) -> None:
@@ -200,9 +210,11 @@ class EvidenceCatalog:
             issues.append("GitHub returned a truncated file inventory.")
         if self._readme_error is not None:
             issues.append(f"README: {self._readme_error}")
-        if self._unsupported:
-            issues.append(f"{len(self._unsupported)} document(s) have unsupported formats, "
-                          f"including {self._unsupported[0]}.")
+        excluded = self._excluded_notebooks()
+        unsupported = tuple(path for path in self._unsupported if path not in excluded)
+        if unsupported:
+            issues.append(f"{len(unsupported)} document(s) have unsupported formats, "
+                          f"including {unsupported[0]}.")
         if unread and not self._can_read():
             issues.append("The candidate document read limit was reached.")
         return Coverage(
@@ -211,6 +223,7 @@ class EvidenceCatalog:
             unread,
             tuple((path, self._unavailable[path]) for path in candidates if path in self._unavailable),
             tuple(issues),
+            tuple(sorted(excluded)),
         )
 
     def read(self, path: str) -> DocumentEvidence:
@@ -336,11 +349,28 @@ class EvidenceCatalog:
             pending = self._candidates - previous
 
     def _add_linked_documents(self, document: DocumentEvidence) -> None:
-        for match in MARKDOWN_LINK.finditer(document.text):
-            path = _linked_path(match.group(1) or match.group(2), document.path, self.snapshot)
-            if path and _is_document(path):
+        for path in self._links(document):
+            if _is_document(path):
                 if self._inventory is None or not self._inventory.complete or path in self._inventory.paths:
                     self._candidates.add(path)
+
+    def _links(self, document: DocumentEvidence) -> tuple[str, ...]:
+        if document.path not in self._document_links:
+            self._document_links[document.path] = tuple(
+                path for match in MARKDOWN_LINK.finditer(document.text)
+                if (path := _linked_path(match.group(1) or match.group(2), document.path, self.snapshot))
+            )
+        return self._document_links[document.path]
+
+    def _excluded_notebooks(self) -> set[str]:
+        notebooks = {path for path in self._unsupported
+                     if PurePosixPath(path).suffix.casefold() == ".ipynb" and not _disclosure_notebook(path)}
+        if not notebooks:
+            return notebooks
+        return notebooks.difference(
+            target for path in self._candidates & self._documents.keys()
+            for target in self._links(self._documents[path])
+        )
 
 
 def _path_terms(text: str) -> set[str]:
@@ -461,6 +491,14 @@ def named_transparency_kind(path: str) -> str | None:
     if re.fullmatch(r"(?:model-)?intended-use", name):
         return "intended_use"
     return None
+
+
+def _disclosure_notebook(path: str) -> bool:
+    notebook = PurePosixPath(path)
+    directories = notebook.parts[:-1]
+    return (any(part.casefold() in DOCUMENTATION_DIRECTORIES for part in directories)
+            or any(MODEL_CARD.search(part) for part in (*directories, notebook.stem))
+            or named_transparency_kind(path) is not None)
 
 
 def is_model_card_path(path: str) -> bool:

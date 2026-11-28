@@ -306,11 +306,36 @@ class EvidenceTools:
     def search_documents(self, query: str, limit: int) -> dict:
         hits = self.catalog.search(query, limit=limit)
         self._inspected_catalog = True
-        return {"matches": [self._share_search_hit(hit) for hit in hits]}
+        matches = self._share_search_hits(hits)
+        result = {"matches": matches}
+        if len(matches) < len(hits):
+            result["truncated"] = True
+        return result
 
-    def _share_search_hit(self, hit: EvidenceChunk) -> dict:
-        key = self._search_ids.setdefault(hit.evidence_id, f"match:{len(self._search_ids) + 1}")
-        return self._share(key, hit.path, hit.text, hit.start_line)
+    def _share_search_hits(self, hits: tuple[EvidenceChunk, ...]) -> list[dict]:
+        matches = []
+        for hit in hits:
+            if key := self._search_ids.get(hit.evidence_id):
+                matches.append({"evidence_id": key, "path": hit.path, "already_shared": True, "truncated": False})
+                continue
+            document = self.catalog.cached_document(hit.path)
+            lines = document.text.split("\n") if document is not None else []
+            if not 1 <= hit.start_line <= hit.end_line <= len(lines):
+                raise ValueError("Search hit is outside the pinned document.")
+            if hit.text not in "\n".join(lines[hit.start_line - 1:hit.end_line]):
+                raise ValueError("Search hit does not match its pinned source lines.")
+            if len(hit.text) > self._budget:
+                self._evidence_limit_hit = True
+                continue
+            key = f"match:{len(self._search_ids) + 1}"
+            self._search_ids[hit.evidence_id] = key
+            self._budget -= len(hit.text)
+            self._partial.add(hit.path)
+            source = _Source(hit.path, hit.text, hit.start_line)
+            self._seen[key] = source
+            self._fully_shared.add(key)
+            matches.append(self._numbered_source(key, source) | {"truncated": False})
+        return matches
 
     def read_source(self, path: str, start_line: int) -> dict:
         if start_line < 1:
@@ -323,9 +348,7 @@ class EvidenceTools:
         return self._share(f"source:{path}:{start_line}", path, text, start_line) | {"total_lines": len(lines)}
 
     def share_cached_matches(self, question: str) -> list[dict]:
-        return [
-            self._share_search_hit(hit) for hit in self.catalog.search_cached(question, limit=4)
-        ]
+        return self._share_search_hits(self.catalog.search_cached(question, limit=4))
 
     def assessment_recovery_sources(self) -> list[dict]:
         return [
@@ -340,7 +363,7 @@ class EvidenceTools:
             "repository": self.snapshot.repository.full_name,
             "commit": self.snapshot.commit_sha,
             "coverage": {label: items[:100] for label, items in coverage.sections()},
-            "complete_review": coverage.complete,
+            "complete_review": coverage.covers_all_documents,
             "shared_findings": self._shared_findings,
             "sources": [self._numbered_source(key, source) for key, source in self._seen.items()],
         }
@@ -460,6 +483,7 @@ class EvidenceTools:
                              if path not in self._reviewed and path not in self._partial and path not in unavailable),
             unavailable=coverage.unavailable,
             issues=tuple(issues),
+            excluded_notebooks=coverage.excluded_notebooks,
         )
 
 

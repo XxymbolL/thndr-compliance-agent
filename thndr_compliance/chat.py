@@ -151,7 +151,7 @@ def _verify(
     if checks:
         review = model.run(REVIEW_INSTRUCTIONS, json.dumps({
             "question": context["question"], "history": context["history"],
-            "complete_document_review": tools.review_coverage().complete,
+            "complete_document_review": tools.review_coverage().covers_all_documents,
             "unanswered": draft.unanswered, "entries": checks,
         }), ChatReview, turn=turn, phase="verification", request_limit=2)
         accepted = set(review.accepted)

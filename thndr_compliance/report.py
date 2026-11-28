@@ -15,7 +15,7 @@ SCOPE_AND_METHOD = (
     "Security checks the first existing SECURITY.md at the supported paths for non-whitespace text.",
     "Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews "
     "Model Documentation and AI Transparency. Python verifies citations at the assessed commit and requires "
-    "full document review before publishing an absence-based finding.",
+    "full review of in-scope documents before publishing an absence-based finding.",
 )
 STATUS_DEFINITIONS = {
     "PASS": "the evidence supports the criterion.",

@@ -6,9 +6,75 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart, Us
 from pydantic_ai.models.function import FunctionModel
 
 from test_evidence import SNAPSHOT, repo_transport
+from thndr_compliance import agent
 from thndr_compliance.agent import EvidenceTools, run_assessment
 from thndr_compliance.github import GitHubClient
 from thndr_compliance.runtime import AgentRuntime
+
+
+@pytest.mark.parametrize("budget", [4_000, 12])
+def test_search_shares_only_citable_long_line_fragments(budget, monkeypatch):
+    monkeypatch.setattr(agent, "EVIDENCE_BUDGET", budget)
+    path = "README.md"
+    line = "overview " * 210 + "quartznoise causes clipping."
+    with repo_transport(documents={path: line}) as transport:
+        tools = EvidenceTools(GitHubClient(transport), SNAPSHOT)
+        response = tools.search_documents("quartznoise", 1)
+        citation = tools.citation({"evidence_id": "match:1"})
+        coverage = tools.review_coverage()
+
+    if budget == 12:
+        assert response == {"matches": [], "truncated": True}
+        assert citation is None
+        assert not coverage.partial
+        return
+    [hit] = response["matches"]
+    assert hit["evidence_id"] == "match:1"
+    assert "quartznoise causes clipping." in hit["text"]
+    assert citation.quote == hit["text"].removeprefix("1: ")
+    assert citation.quote in line
+    assert citation.source_url == SNAPSHOT.file_url(path, line=1)
+    assert coverage.partial == (path,)
+    assert not coverage.reviewed
+
+
+@pytest.mark.parametrize(("path", "linked", "truncated", "complete"), [
+    ("examples/demo.ipynb", False, False, True),
+    ("examples/MODEL_CARD.ipynb", False, False, False),
+    ("examples/intended-use.ipynb", False, False, False),
+    ("docs/demo.ipynb", False, False, False),
+    ("examples/demo.ipynb", True, False, False),
+    ("examples/limitations.pdf", False, False, False),
+    ("examples/demo.ipynb", False, True, False),
+])
+def test_assessment_scopes_notebooks_before_publishing_absence(path, linked, truncated, complete):
+    def reply(messages, info):
+        output = info.output_tools[0]
+        if "accepted" in output.parameters_json_schema["properties"]:
+            assert complete
+            return ModelResponse(parts=[ToolCallPart(output.name, {
+                "accepted": ["model_documentation", "ai_transparency"],
+            })])
+        if info.function_tools and not any(isinstance(part, ToolReturnPart)
+                                           for message in messages for part in message.parts):
+            return ModelResponse(parts=[ToolCallPart("read_document", {"path": doc})
+                                        for doc in ("README.md", "docs/usage.md")])
+        return ModelResponse(parts=[ToolCallPart(output.name, {
+            "model_documentation": {"status": "FAIL"}, "ai_transparency": {"status": "FAIL"},
+        })])
+
+    guide = f"See [the notebook](../{path})." if linked else "Install the package."
+    with repo_transport(objective=True, truncated=truncated, documents={
+        "README.md": "A parser library.", "docs/usage.md": guide, path: "unsupported",
+    }) as transport, AgentRuntime(FunctionModel(reply)) as model:
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    assert result.coverage.complete == complete
+    assert [finding.status for _, _, finding in result.controls[2:4]] == (
+        ["FAIL", "FAIL"] if complete else ["UNKNOWN", "UNKNOWN"]
+    )
+    if complete:
+        assert ("Outside document review scope", (path,)) in result.coverage.sections()
 
 
 def test_assessment_publishes_five_controls_with_verified_document_evidence():

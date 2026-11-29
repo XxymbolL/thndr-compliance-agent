@@ -61,13 +61,11 @@ python -m streamlit run app.py
 
 **FAIL** means the completed review found missing or insufficient evidence. **UNKNOWN** means a necessary document read or API failure prevented a decision. The overall time limit pauses the run and preserves progress for retry.
 
+A document-based **FAIL** requires a completed review of the control’s evidence. The review starts with agent-selected paths, the README, conventionally named evidence, and labeled same-repository links. For unresolved controls, it checks remaining first-party text documents in conventional documentation directories. Required review documents can be up to 1 MB each. Files over 64 KiB are reviewed in numbered excerpts. The report records coverage for each control.
+
 ## Architecture
 
-Streamlit runs the Python backend in one process to keep setup simple. Each session keeps its assessment and chat tied to one Git commit so citations remain reproducible as the default branch changes.
-
-Python checks the README, license, and `SECURITY.md` through GitHub REST. The agent reviews the pinned license text when GitHub cannot identify it. A Pydantic AI agent searches pages of the pinned file tree and selects likely documents, including ordinary documentation under directories such as `docs/`. Python validates citation ranges, and a tool-free model pass checks whether the cited evidence supports the finding or chat claim.
-
-A document-based **FAIL** requires a completed review of the control’s evidence. The agent starts with its selected paths, the README, conventionally named evidence, and labeled same-repository links. For unresolved controls, the review also checks remaining first-party text documents in conventional documentation directories. Required review documents can be up to 1 MB each. Files over 64 KiB are reviewed in numbered excerpts. The report records coverage for each control.
+![Architecture diagram showing how the app gathers GitHub evidence and verifies citations](docs/architecture.svg)
 
 ## Tests
 

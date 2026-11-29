@@ -3,7 +3,7 @@
 - **Repository** [openai/whisper](https://github.com/openai/whisper)
 - **Default branch** main
 - **Assessed commit** [`86098128c0b4f24f0e2aa2994de830614b474227`](https://github.com/openai/whisper/tree/86098128c0b4f24f0e2aa2994de830614b474227)
-- **Assessed at** 2026-11-28T19:07:26+00:00
+- **Assessed at** 2026-11-29T08:08:23+00:00
 
 ## Summary
 
@@ -21,11 +21,11 @@
 
 The Thndr repository rubric evaluates five controls against public evidence at the assessed commit. Security checks the first existing SECURITY.md at the supported paths for non-whitespace text.
 
-Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews Model Documentation and AI Transparency. Python verifies citations at the assessed commit and requires full review of in-scope documents before publishing an absence-based finding.
+Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews the pinned license text when GitHub cannot identify it. For Model Documentation and AI Transparency, the agent selects likely evidence from the pinned file tree. Python checks the cited passages and records which files were reviewed.
 
 - `PASS` means the evidence supports the criterion.
-- `FAIL` means completed checks identified a gap.
-- `UNKNOWN` means incomplete evidence or verification prevented a decision.
+- `FAIL` means the completed review found missing or insufficient evidence.
+- `UNKNOWN` means a necessary document read or API failure prevented a decision.
 
 ## Documentation
 
@@ -69,11 +69,9 @@ Repository documentation states a specific intended use and at least one concret
 
 Repository documentation describes the same model's intended use and a concrete limitation.
 
-[Intended use](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L42-L44)
+[Intended use](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L46)
 
-> The primary intended users of these models are AI researchers studying the robustness, generalization, capabilities, biases, and constraints of the current model. However, Whisper is also potentially quite useful as an ASR solution for developers, especially for English speech recognition. We recognize that once models are released, it is impossible to restrict access to only “intended” uses or to draw reasonable guidelines around what is or is not research.
->
-> The models are primarily trained and evaluated on ASR and speech translation to English tasks. They show strong ASR results in ~10 languages. They may exhibit additional capabilities, particularly if fine-tuned on certain tasks like voice activity detection, speaker classification, or speaker diarization but have not been robustly evaluated in these areas. We strongly recommend that users perform robust evaluations of the models in a particular context and domain before deploying them.
+> In particular, we caution against using Whisper models to transcribe recordings of individuals taken without their consent or purporting to use these models for any kind of subjective classification. We recommend against use in high-risk domains like decision-making contexts, where flaws in accuracy can lead to pronounced flaws in outcomes. The models are intended to transcribe and translate speech, use of the model for classification is not only not evaluated but also not appropriate, particularly to infer human attributes.
 
 [Limitation](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/model-card.md#L60)
 
@@ -99,20 +97,18 @@ No SECURITY.md file was found at the supported paths for this commit.
 
 ## Evidence coverage
 
-Applies to Model Documentation and AI Transparency on this assessment run.
+Evidence reviewed at the assessed commit.
+
+### Model Documentation
 
 **Reviewed in full**
 
-- README.md
 - model-card.md
+- README.md
 
-**Not reviewed**
+### AI Transparency
 
-- CHANGELOG.md
-- data/README.md
-- requirements.txt
+**Reviewed in full**
 
-**Outside document review scope**
-
-- notebooks/LibriSpeech.ipynb
-- notebooks/Multilingual\_ASR.ipynb
+- model-card.md
+- README.md

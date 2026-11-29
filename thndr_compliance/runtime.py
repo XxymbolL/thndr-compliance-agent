@@ -86,9 +86,11 @@ class AgentRuntime:
     def run(
         self, instructions: str, prompt: str, output_type: type[Output], *,
         turn: TurnBudget, phase: Phase, tools: Sequence[Tool] = (),
-        request_limit: int = 1, max_tokens: int = 4_096,
+        request_limit: int = 1, max_tokens: int | None = None,
         validate: Callable[[Output], Output] | None = None,
     ) -> Output:
+        if max_tokens is None:
+            max_tokens = 8_192 if phase in ("synthesis", "verification") else 4_096
         agent = Agent(
             self.model, instructions=instructions, output_type=output_type, tools=tools,
             retries={"tools": 1, "output": int(request_limit > 1)},

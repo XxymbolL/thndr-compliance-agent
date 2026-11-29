@@ -121,13 +121,20 @@ def test_private_repository_cannot_be_assessed_even_with_access():
             )
 
 
-def test_license_404_checks_for_an_unidentified_license_at_the_same_revision():
+@pytest.mark.parametrize("missing_metadata", [False, True])
+def test_license_reads_unidentified_candidate_at_the_same_revision(missing_metadata):
     def respond(request):
         assert request.url.params["ref"] == COMMIT
         if request.url.path.endswith("/license"):
-            return httpx.Response(404)
-        assert request.url.path.endswith("/contents")
-        return httpx.Response(200, json=[{"type": "file", "path": "COPYING"}])
+            if missing_metadata:
+                return httpx.Response(404)
+            return httpx.Response(200, json={"type": "file", "path": "COPYING", "license": {"spdx_id": "NOASSERTION"}})
+        if request.url.path.endswith("/contents"):
+            return httpx.Response(200, json=[{"type": "file", "path": "COPYING"}])
+        assert request.url.path.endswith("/contents/COPYING")
+        return httpx.Response(200, json={
+            "type": "file", "path": "COPYING", "encoding": "base64", "content": "TUlUIExpY2Vuc2U=",
+        })
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
         snapshot = RepositorySnapshot(
@@ -136,7 +143,26 @@ def test_license_404_checks_for_an_unidentified_license_at_the_same_revision():
         license_evidence = GitHubClient(transport).get_license(snapshot)
 
     assert license_evidence.path == "COPYING"
-    assert license_evidence.spdx_id is None
+    assert license_evidence.document.text == "MIT License"
+
+
+def test_license_lists_conflicting_root_candidates():
+    from thndr_compliance.assessment import assess_license
+
+    def respond(request):
+        assert request.url.params["ref"] == COMMIT
+        if request.url.path.endswith("/license"):
+            return httpx.Response(404)
+        assert request.url.path.endswith("/contents")
+        return httpx.Response(200, json=[{"type": "file", "path": path} for path in ("LICENSE-MIT", "COPYING")])
+
+    snapshot = RepositorySnapshot(parse_repository_url("https://github.com/openai/whisper"), "main", COMMIT)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        finding = assess_license(snapshot, GitHubClient(transport).get_license(snapshot))
+
+    assert finding.status == "UNKNOWN"
+    assert "COPYING, LICENSE-MIT" in finding.explanation
+    assert finding.source_url.endswith(f"/tree/{COMMIT}")
 
 
 def test_security_uses_repo_paths_in_precedence_order():
@@ -166,6 +192,19 @@ def test_security_uses_repo_paths_in_precedence_order():
         "/repos/openai/whisper/contents/.github/SECURITY.md",
         "/repos/openai/whisper/contents/SECURITY.md",
     ]
+
+
+def test_recursive_tree_allows_more_time_to_download():
+    repository = parse_repository_url("https://github.com/example/research")
+    snapshot = RepositorySnapshot(repository, "main", COMMIT, COMMIT)
+
+    def respond(request):
+        assert request.url.params["recursive"] == "1"
+        assert request.extensions["timeout"]["read"] == 30
+        return httpx.Response(200, json={"sha": COMMIT, "truncated": False, "tree": []})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        assert GitHubClient(transport).list_files(snapshot).complete
 
 
 def test_github_deadline_cancels_resolution():

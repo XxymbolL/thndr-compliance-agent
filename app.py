@@ -166,14 +166,16 @@ def _render_assessment(result):
             format_func=lambda name: f"{name} · {controls[name].finding.status}",
         )
     with detail, st.container(border=True, key="finding_inspector"):
-        if result.coverage is None:
-            _render_finding(controls[selected])
+        control = controls[selected]
+        coverage = control.finding.coverage or result.coverage
+        if coverage is None:
+            _render_finding(control)
         else:
             finding_tab, coverage_tab = st.tabs(["Finding", "Evidence coverage"])
             with finding_tab:
-                _render_finding(controls[selected])
+                _render_finding(control)
             with coverage_tab:
-                _render_coverage(result.coverage)
+                _render_coverage(coverage)
 
 
 def _assessment_page(repository_url):
@@ -295,14 +297,14 @@ def _chat_message(turn, index):
         if turn.answer:
             st.text(turn.answer)
         if turn.findings:
-            with st.expander("Assessment findings", expanded=True):
+            with st.expander("Assessment findings", expanded=not turn.answer):
                 for finding in turn.findings:
                     st.text(f"{finding.control} · {finding.status}")
                     st.text(finding.explanation)
                     if finding.missing_paths:
                         st.text("\n".join(f"{path} — Not found" for path in finding.missing_paths))
                     if finding.source_url:
-                        st.link_button(f"Open {finding.control.lower()} file", finding.source_url)
+                        st.link_button(f"Open {finding.control.lower()} evidence", finding.source_url)
                     if finding.remediation:
                         st.text(f"Next step: {finding.remediation}")
                     if finding.retest:

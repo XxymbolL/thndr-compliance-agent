@@ -57,16 +57,17 @@ class TurnBudget:
         return f"The {self.kind} {label} expired."
 
     @contextmanager
-    def measure(self, phase: Phase) -> Iterator[None]:
+    def measure(self, phase: Phase, *, deadline: float | None = None) -> Iterator[None]:
         start = monotonic()
+        limit = self.phase_deadline(phase) if deadline is None else min(deadline, self.deadline)
         try:
-            with request_until(self.phase_deadline(phase)):
+            with request_until(limit):
                 yield
         finally:
             end = monotonic()
             elapsed = end - start
             self.timings[phase] = self.timings.get(phase, 0.0) + elapsed
-            if end >= self.phase_deadline(phase):
+            if end >= limit:
                 self.expired_phases.add(phase)
 
     def record(self, repository: str, commit: str | None, outcomes: Mapping[str, str | None]) -> None:

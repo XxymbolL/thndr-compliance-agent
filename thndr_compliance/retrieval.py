@@ -24,7 +24,9 @@ class EvidenceChunk:
     source_url: str
 
 
-def document_chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) -> list[EvidenceChunk]:
+def document_chunks(
+    snapshot: RepositorySnapshot, document: DocumentEvidence, *, max_chars: int = CHUNK_CHARS,
+) -> list[EvidenceChunk]:
     lines = document.text.split("\n")
     chunks = []
     for offset in range(0, len(lines), CHUNK_LINES):
@@ -37,7 +39,7 @@ def document_chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) ->
         line = offset + first + 1
         start = 0
         while start < len(text):
-            end = min(start + CHUNK_CHARS, len(text))
+            end = min(start + max_chars, len(text))
             remainder_line = text.find("\n", start, end) if start and text[start - 1] != "\n" else -1
             if remainder_line >= start:
                 end = remainder_line + 1
@@ -47,8 +49,8 @@ def document_chunks(snapshot: RepositorySnapshot, document: DocumentEvidence) ->
                     end = newline + 1
                 else:
                     # Prefer a word boundary on long lines while still making progress on unbroken text.
-                    boundary = max(text.rfind(" ", start + CHUNK_CHARS // 2, end),
-                                   text.rfind("\t", start + CHUNK_CHARS // 2, end))
+                    boundary = max(text.rfind(" ", start + max_chars // 2, end),
+                                   text.rfind("\t", start + max_chars // 2, end))
                     if boundary >= 0:
                         end = boundary + 1
             span = text[start:end]

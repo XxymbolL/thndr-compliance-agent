@@ -1,7 +1,10 @@
+import pytest
+from pydantic_ai.exceptions import OutputTokenLimitExceeded
 from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
 from test_evidence import SNAPSHOT, repo_transport
+from thndr_compliance.assessment import AssessmentResult, ControlResult, Finding
 from thndr_compliance.evidence_tools import EvidenceTools
 from thndr_compliance.chat import ask
 from thndr_compliance.github import GitHubClient
@@ -21,6 +24,7 @@ def test_chat_publishes_supported_parts_and_only_shared_pinned_citations():
             return ModelResponse(parts=[ToolCallPart("read_document", {"path": "reports/eval.md"})])
         return ModelResponse(parts=[ToolCallPart(output, {
             "status": "answer",
+            "unanswered": ["unrequested repository details"],
             "claims": [
                 {"text": "The evaluation report describes limitations.",
                  "citations": [{"evidence_id": "file:reports/eval.md"}]},
@@ -38,9 +42,28 @@ def test_chat_publishes_supported_parts_and_only_shared_pinned_citations():
     assert "evaluation report" in answer.text
     assert "the exact error rate" in answer.text
     assert "0%" not in answer.text
+    assert "unrequested repository details" not in answer.text
     assert [citation.source_url for citation in answer.citations] == [
         SNAPSHOT.file_url("reports/eval.md", line=1),
     ]
+
+
+@pytest.mark.parametrize(("question", "control", "status", "explanation"), [
+    ("Which license does this repository use?", "Licensing", "FAIL", "No conventional license file was found."),
+    ("how about the ai transparency", "AI Transparency", "UNKNOWN", "An in-scope file could not be read."),
+    ("how about the security?", "Security", "FAIL", "No SECURITY.md file was found."),
+])
+def test_chat_answers_direct_control_questions_from_the_saved_finding(question, control, status, explanation):
+    def unexpected_model():
+        pytest.fail("A direct question about a saved finding does not need the model.")
+
+    report = AssessmentResult(SNAPSHOT, (ControlResult(control, "Criterion", Finding(status, explanation)),), ())
+    with repo_transport() as transport:
+        answer = ask(None, EvidenceTools(GitHubClient(transport), SNAPSHOT), question,
+                     report=report, open_model=unexpected_model)
+
+    assert answer.text == f"{control} · {status}\n{explanation}"
+    assert answer.findings[0].control == control
 
 
 def test_chat_reads_targeted_source_for_an_ordinary_slash_term():
@@ -82,16 +105,21 @@ def test_chat_does_not_fetch_a_different_explicit_repository():
     assert not tools.activity
 
 
-def test_chat_uses_one_tool_free_recovery_after_an_invalid_draft():
+@pytest.mark.parametrize("truncated", [False, True], ids=["invalid-draft", "truncated-draft"])
+def test_chat_uses_one_tool_free_recovery_after_an_invalid_draft(truncated):
     from pydantic_ai.messages import TextPart
 
     phases = []
     def reply(messages, info):
         output = info.output_tools[0].name
         if info.function_tools:
+            assert info.model_settings["max_tokens"] == 4096
             if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
                 return ModelResponse(parts=[ToolCallPart("read_document", {"path": "reports/eval.md"})])
+            if truncated:
+                raise OutputTokenLimitExceeded("The draft reached its output limit.")
             return ModelResponse(parts=[TextPart("Unstructured response")])
+        assert info.model_settings["max_tokens"] == 8192
         if "status" in info.output_tools[0].parameters_json_schema["properties"]:
             phases.append("recovery")
             return ModelResponse(parts=[ToolCallPart(output, {

@@ -43,6 +43,7 @@ class Finding:
     missing_paths: tuple[str, ...] = ()
     retest: str | None = None
     reason: str | None = None
+    coverage: ReviewCoverage | None = None
 
 
 class ControlResult(NamedTuple):
@@ -132,8 +133,20 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
             "GitHub detected no license and no conventional license file was found in the repository root.",
             remediation="Add an approved repository license if authorized to do so.",
         )
+    if evidence.path is None:
+        return Finding(
+            "UNKNOWN", f"Multiple license candidates exist at the repository root ({', '.join(evidence.candidates)}).",
+            source_url=f"https://github.com/{snapshot.repository.full_name}/tree/{snapshot.commit_sha}",
+            remediation="Clarify which license applies to the repository and assess that revision.",
+            reason="license_conflict",
+        )
     source = snapshot.file_url(evidence.path)
-    if not evidence.spdx_id or evidence.spdx_id in {"NONE", "NOASSERTION", "Other"}:
+    if evidence.read_error:
+        return Finding(
+            "UNKNOWN", f"Could not read {evidence.path}. {evidence.read_error}", source_url=source,
+            remediation="Retry at this commit to retrieve the license text.", retrieval_failed=True, reason="retrieval",
+        )
+    if not evidence.identified:
         return Finding(
             "UNKNOWN",
             "A license candidate exists, but GitHub did not identify its SPDX license.",

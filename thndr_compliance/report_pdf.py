@@ -20,6 +20,7 @@ from thndr_compliance.assessment import AssessmentResult
 from thndr_compliance.report import (
     CITATION_LABELS,
     COVERAGE_DESCRIPTION,
+    coverage_entries,
     REPORT_TITLE,
     SCOPE_AND_METHOD,
     STATUS_DEFINITIONS,
@@ -227,20 +228,24 @@ def _findings(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
 
 
 def _coverage(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> list[Flowable]:
-    if result.coverage is None:
+    entries = coverage_entries(result)
+    if not entries:
         return []
     story = [Paragraph("Evidence coverage", styles["section"]),
              Paragraph(COVERAGE_DESCRIPTION, styles["coverage_intro"])]
-    sections = result.coverage.sections()
-    if not sections:
-        story.append(Paragraph("No candidate documents were found.", styles["small"]))
-    for label, items in sections:
-        if len(items) <= 2:
-            details = " · ".join(items)
-            story.append(Paragraph(f"<b>{_text(label)}</b>&nbsp;&nbsp; {_text(details)}", styles["small"]))
-        else:
-            story.append(Paragraph(_text(label), styles["label"]))
-            story.extend(Paragraph(_text(item), styles["small"]) for item in items)
+    for name, coverage in entries:
+        if name is not None:
+            story.append(Paragraph(_text(name), styles["label"]))
+        sections = coverage.sections()
+        if not sections:
+            story.append(Paragraph("No candidate documents were found.", styles["small"]))
+        for label, items in sections:
+            if len(items) <= 2:
+                details = " · ".join(items)
+                story.append(Paragraph(f"<b>{_text(label)}</b>&nbsp;&nbsp; {_text(details)}", styles["small"]))
+            else:
+                story.append(Paragraph(_text(label), styles["label"]))
+                story.extend(Paragraph(_text(item), styles["small"]) for item in items)
     return story
 
 

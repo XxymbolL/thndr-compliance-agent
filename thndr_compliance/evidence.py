@@ -2,7 +2,7 @@
 
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import PurePosixPath
@@ -13,6 +13,7 @@ from thndr_compliance.github import (
     FileInventory,
     GitHubClient,
     GitHubError,
+    GitHubRateLimit,
     LicenseEvidence,
     RepositorySnapshot,
 )
@@ -23,11 +24,16 @@ UNSUPPORTED_DOCUMENT_EXTENSIONS = {".doc", ".docx", ".ipynb", ".odt", ".pdf", ".
 DOCUMENTATION_DIRECTORIES = {"doc", "docs", "documentation"}
 EXTENSIONLESS_DOC = re.compile(r"(?:readme|limitations?|intended[-_ ]?use|usage|documentation)", re.I)
 MODEL_CARD = re.compile(r"(?:^|[-_ .])model[-_ .]?cards?(?=$|[-_ .])", re.IGNORECASE)
+CARD_LABEL = re.compile(
+    r"(?:^\s*model[-_ ]+cards?\s+for\s+[^,;]+|\bmodel[-_ ]+cards?(?:\s*\([^()]+\))?)\s*$", re.I,
+)
+DISCLOSURE_LABEL = re.compile(r"\b(?:model[-_ ]+documentation|intended[-_ ]+use|limitations?)\b", re.I)
 MARKDOWN_LINK = re.compile(
-    r"(?:(?<!!)\[[^\]\n]*\]\(\s*|^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*)"
-    r"(?:<([^>\n]+)>|([^\s)]+))",
+    r"(?:(?<!!)\[(?P<label>[^\]\n]*)\]\(\s*|^ {0,3}\[(?!\^)(?P<reference>[^\]\n]+)\]:[ \t]*)"
+    r"(?:<(?P<angle>[^>\n]+)>|(?P<target>[^\s)]+))",
     re.MULTILINE,
 )
+MARKDOWN_REFERENCE = re.compile(r"(?<!!)\[([^\]\n]+)\]\[([^\]\n]*)\]")
 ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)")
 SETEXT_HEADING = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 TABLE_DIVIDER = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
@@ -51,7 +57,7 @@ class Coverage:
     unread: tuple[str, ...]
     unavailable: tuple[tuple[str, str], ...]
     issues: tuple[str, ...]
-    excluded_notebooks: tuple[str, ...] = ()
+    outside_scope: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -65,7 +71,7 @@ class ReviewCoverage:
     unreviewed: tuple[str, ...]
     unavailable: tuple[tuple[str, str], ...]
     issues: tuple[str, ...]
-    excluded_notebooks: tuple[str, ...] = ()
+    outside_scope: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -73,7 +79,7 @@ class ReviewCoverage:
 
     @property
     def covers_all_documents(self) -> bool:
-        return self.complete and not self.excluded_notebooks
+        return self.complete and not self.outside_scope
 
     def blocker(self) -> str:
         parts = []
@@ -93,11 +99,27 @@ class ReviewCoverage:
             ("Reviewed in full", self.reviewed),
             ("Partially reviewed", self.partial),
             ("Not reviewed", self.unreviewed),
-            ("Unavailable from GitHub", tuple(f"{path} — {reason}" for path, reason in self.unavailable)),
+            ("Unavailable evidence", tuple(f"{path} — {reason}" for path, reason in self.unavailable)),
             ("Discovery and limits", self.issues),
-            ("Outside document review scope", self.excluded_notebooks),
+            ("Outside document review scope", self.outside_scope),
         )
         return tuple((label, items) for label, items in sections if items)
+
+
+@dataclass(frozen=True)
+class AssessmentScope:
+    readme: str | None
+    cards: tuple[str, ...]
+    disclosures: tuple[str, ...]
+    issues: tuple[str, ...]
+
+    @property
+    def model_documentation(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((self.readme, *self.cards))) if self.readme else self.cards
+
+    @property
+    def ai_transparency(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.model_documentation, *self.disclosures)))
 
 
 class EvidenceCatalog:
@@ -110,13 +132,16 @@ class EvidenceCatalog:
         self._read_attempts = 0
         self._inventory: FileInventory | None = None
         self._inventory_error: str | None = None
+        self._named_cards: tuple[str, ...] = ()
+        self._named_disclosures: tuple[str, ...] = ()
         self._readme: DocumentEvidence | None = None
         self._readme_checked = False
         self._readme_error: str | None = None
         self._candidates: set[str] = set()
         self._documents: dict[str, DocumentEvidence] = {}
-        self._document_links: dict[str, tuple[str, ...]] = {}
+        self._document_links: dict[str, tuple[tuple[str, frozenset[str]], ...]] = {}
         self._unavailable: dict[str, str] = {}
+        self._rate_limit: GitHubRateLimit | None = None
         self._unsupported: tuple[str, ...] = ()
         self._index: BM25Index | None = None
         self._license: LicenseEvidence | None = None
@@ -139,10 +164,15 @@ class EvidenceCatalog:
             self._include_license = include_license
             self._rebuild_candidates()
         if retry_failed:
+            if self._inventory is not None and not self._inventory.complete:
+                self._inventory = None
             self._inventory_error = None
             self._license_error = None
+            if self._license is not None and self._license.read_error:
+                self._license_checked = False
             self._readme_error = None
             self._unavailable.clear()
+            self._rate_limit = None
 
     def cached_document(self, path: str) -> DocumentEvidence | None:
         return self._documents.get(path)
@@ -173,7 +203,7 @@ class EvidenceCatalog:
                 raise
             self._license_checked = True
             if self._license is not None and self._license.document is not None:
-                self._documents[self._license.path] = self._license.document
+                self._documents[self._license.document.path] = self._license.document
             self._rebuild_candidates()
         return self._license
 
@@ -193,8 +223,14 @@ class EvidenceCatalog:
         if self.inventory_pending:
             try:
                 self._inventory = self._github.list_files(self.snapshot)
+                self._named_cards = tuple(sorted(path for path in self._inventory.paths if _named_model_card(path)))
+                self._named_disclosures = tuple(sorted(
+                    path for path in self._inventory.paths if named_transparency_kind(path)
+                ))
             except GitHubError as error:
                 self._inventory_error = str(error)
+                if isinstance(error, GitHubRateLimit):
+                    self._rate_limit = error
             self._rebuild_candidates()
 
     def discover(self, *, include_license: bool = False) -> Coverage:
@@ -207,27 +243,45 @@ class EvidenceCatalog:
             self._discover_license()
         return self.coverage()
 
+    def assessment_scope(self) -> AssessmentScope:
+        self._load_inventory()
+        try:
+            self.get_readme()
+        except GitHubError:
+            pass
+        issues = self._discovery_issues()
+
+        def linked(document: DocumentEvidence | None, kind: str) -> Iterator[str]:
+            if document is not None:
+                for path, kinds in self._links(document):
+                    if kind in kinds and (
+                        self._inventory is None or not self._inventory.complete or path in self._inventory.paths
+                    ):
+                        yield path
+
+        cards = tuple(dict.fromkeys((*self._named_cards, *linked(self._readme, "card"))))
+        disclosures = dict.fromkeys((*self._named_disclosures, *linked(self._readme, "disclosure")))
+        for path in cards:
+            disclosures.update(dict.fromkeys(linked(self.cached_document(path), "disclosure")))
+        return AssessmentScope(self._readme.path if self._readme else None, cards, tuple(disclosures), tuple(issues))
+
+    def document_paths(self, query: str = "") -> tuple[Coverage, tuple[str, ...]]:
+        coverage = self.discover(include_license=True)
+        return coverage, filter_document_paths(coverage.candidates, query)
+
     def coverage(self) -> Coverage:
         def priority(path: str) -> tuple[int, str]:
             return (0 if self._readme and path == self._readme.path else 1 if is_model_card_path(path) else 2, path)
 
         candidates = tuple(sorted(self._candidates, key=priority))
         unread = tuple(path for path in candidates if path not in self._documents and path not in self._unavailable)
-        issues = []
-        if self._inventory_error is not None:
-            issues.append(f"File inventory: {self._inventory_error}")
-        elif self._inventory is None:
-            issues.append("GitHub file inventory has not been loaded.")
-        elif not self._inventory.complete:
-            issues.append("GitHub returned a truncated file inventory.")
-        if self._readme_error is not None:
-            issues.append(f"README: {self._readme_error}")
-        excluded = self._excluded_notebooks()
+        issues = self._discovery_issues()
+        excluded = self._out_of_scope_documents()
         unsupported = tuple(path for path in self._unsupported if path not in excluded)
         if unsupported:
             issues.append(f"{len(unsupported)} document(s) have unsupported formats, "
                           f"including {unsupported[0]}.")
-        if unread and not self._can_read():
+        if unread and self._read_attempts >= self._read_limit:
             issues.append("The candidate document read limit was reached.")
         return Coverage(
             candidates,
@@ -238,27 +292,49 @@ class EvidenceCatalog:
             tuple(sorted(excluded)),
         )
 
-    def read(self, path: str) -> DocumentEvidence:
-        self.discover()
-        if path not in self._candidates:
-            self._discover_license()
-        if path not in self._candidates:
-            raise GitHubError("The requested file is outside the evidence catalog.")
+    def _discovery_issues(self) -> list[str]:
+        issues = []
+        if self._inventory_error is not None:
+            issues.append(f"File inventory: {self._inventory_error}")
+        elif self._inventory is None:
+            issues.append("GitHub file inventory has not been loaded.")
+        elif not self._inventory.complete:
+            issues.append("GitHub returned a truncated file inventory.")
+        if self._readme_error is not None:
+            issues.append(f"README: {self._readme_error}")
+        return issues
+
+    def read(self, path: str, *, required: bool = False) -> DocumentEvidence:
+        if not required:
+            self.discover()
+            if path not in self._candidates:
+                self._discover_license()
+            if path not in self._candidates:
+                raise GitHubError("The requested file is outside the evidence catalog.")
         if path in self._documents:
             return self._documents[path]
+        if self._rate_limit is not None:
+            raise self._rate_limit
         if path in self._unavailable:
             raise GitHubError(self._unavailable[path])
-        if not self._can_read():
+        if required and not _is_text(path) and PurePosixPath(path).suffix:
+            raise GitHubError("The file format is unsupported. Provide the evidence in a text document.")
+        if not required and not self._can_read():
             raise GitHubError("The candidate document read limit has been reached.")
-        self._read_attempts += 1
+        if not required:
+            self._read_attempts += 1
         try:
             document = self._github.get_file(self.snapshot, path)
             if document is None:
                 raise GitHubError("The indexed document could not be read at the assessed commit.")
         except GitHubError as error:
             self._unavailable[path] = str(error)
+            if isinstance(error, GitHubRateLimit):
+                self._rate_limit = error
             raise
         self._documents[path] = document
+        if required:
+            self._candidates.add(path)
         self._index = None
         if is_model_card_path(path):
             self._add_linked_documents(document)
@@ -308,19 +384,18 @@ class EvidenceCatalog:
             raise GitHubError(self._inventory_error or "The repository file inventory is unavailable.")
         return self._inventory
 
-    def search(self, query: str, *, limit: int = 5) -> tuple[EvidenceChunk, ...]:
+    def search(
+        self, query: str, *, limit: int = 5, fetch_unread: bool = True, paths: tuple[str, ...] | None = None,
+    ) -> tuple[EvidenceChunk, ...]:
         if not query.strip() or len(query) > 500 or not 1 <= limit <= 10:
             raise ValueError("Supply a search query of up to 500 characters and a result limit from 1 to 10.")
-        terms = _path_terms(query)
-        paths = {word.removeprefix("./").rstrip(".") for word in re.findall(r"[\w./-]+", query.casefold())}
+        if not fetch_unread:
+            if paths is not None:
+                documents = tuple(self._documents[path] for path in paths if path in self._documents)
+                return BM25Index(self.snapshot, documents).search(query, limit=limit)
+            return self.search_cached(query, limit=limit)
 
-        @cache
-        def priority(path: str) -> tuple[bool, int]:
-            normalized = path.casefold()
-            filename = normalized.rsplit("/", 1)[-1]
-            exact = normalized in paths or filename in paths
-            return not exact, -len(terms & _path_terms(normalized))
-
+        priority = _path_priority(query)
         pending = self.discover(include_license=True).unread
         while pending and self._can_read():
             try:
@@ -339,13 +414,13 @@ class EvidenceCatalog:
         return self._index.search(query, limit=limit)
 
     def _can_read(self) -> bool:
-        return self._read_attempts < self._read_limit
+        return self._rate_limit is None and self._read_attempts < self._read_limit
 
     def _rebuild_candidates(self) -> None:
         self._index = None
         paths = self._inventory.paths if self._inventory is not None else ()
         self._candidates = {path for path in paths if _is_document(path)}
-        if self._include_license and self._license is not None:
+        if self._include_license and self._license is not None and self._license.path is not None:
             self._candidates.add(self._license.path)
         self._unsupported = tuple(sorted(path for path in paths
                                          if PurePosixPath(path).suffix.casefold() in UNSUPPORTED_DOCUMENT_EXTENSIONS))
@@ -361,33 +436,68 @@ class EvidenceCatalog:
             pending = self._candidates - previous
 
     def _add_linked_documents(self, document: DocumentEvidence) -> None:
-        for path in self._links(document):
+        for path, _ in self._links(document):
             if _is_document(path):
                 if self._inventory is None or not self._inventory.complete or path in self._inventory.paths:
                     self._candidates.add(path)
 
-    def _links(self, document: DocumentEvidence) -> tuple[str, ...]:
+    def _links(self, document: DocumentEvidence) -> tuple[tuple[str, frozenset[str]], ...]:
         if document.path not in self._document_links:
+            references: dict[str, frozenset[str]] = {}
+            for label, reference in MARKDOWN_REFERENCE.findall(document.text):
+                key = (reference or label).strip().casefold()
+                references[key] = references.get(key, frozenset()) | _link_kinds(label)
             self._document_links[document.path] = tuple(
-                path for match in MARKDOWN_LINK.finditer(document.text)
-                if (path := _linked_path(match.group(1) or match.group(2), document.path, self.snapshot))
+                (path, _link_kinds(match["label"] or match["reference"] or "")
+                 | references.get((match["reference"] or "").strip().casefold(), frozenset()))
+                for match in MARKDOWN_LINK.finditer(document.text)
+                if (path := _linked_path(match["angle"] or match["target"], document.path, self.snapshot))
             )
         return self._document_links[document.path]
 
-    def _excluded_notebooks(self) -> set[str]:
-        notebooks = {path for path in self._unsupported
-                     if PurePosixPath(path).suffix.casefold() == ".ipynb" and not _disclosure_notebook(path)}
-        if not notebooks:
-            return notebooks
-        return notebooks.difference(
-            target for path in self._candidates & self._documents.keys()
-            for target in self._links(self._documents[path])
-        )
+    def _out_of_scope_documents(self) -> set[str]:
+        excluded = {path for path in self._unsupported if not _disclosure_document(path)}
+        if excluded:
+            for path in self._candidates & self._documents.keys():
+                is_disclosure = _disclosure_document(path)
+                excluded.difference_update(
+                    target for target, has_disclosure_label in self._links(self._documents[path])
+                    if is_disclosure or has_disclosure_label
+                )
+        return excluded
+
+
+def _link_kinds(label: str) -> frozenset[str]:
+    return frozenset(kind for kind, pattern in (("card", CARD_LABEL), ("disclosure", DISCLOSURE_LABEL))
+                     if pattern.search(label))
+
+
+def filter_document_paths(paths: tuple[str, ...], query: str) -> tuple[str, ...]:
+    if len(query) > 500:
+        raise ValueError("Supply document path terms of up to 500 characters.")
+    if not query.strip():
+        return paths
+    priority = _path_priority(query)
+    return tuple(sorted((path for path in paths if priority(path) != (True, 0)), key=priority))
 
 
 def _path_terms(text: str) -> set[str]:
     return {term.removesuffix("s") if len(term) > 3 and not term.endswith("ss") else term
             for term in TOKEN.findall(text.casefold())}
+
+
+def _path_priority(query: str) -> Callable[[str], tuple[bool, int]]:
+    terms = _path_terms(query)
+    paths = {word.removeprefix("./").rstrip(".") for word in re.findall(r"[\w./-]+", query.casefold())}
+
+    @cache
+    def priority(path: str) -> tuple[bool, int]:
+        normalized = path.casefold()
+        filename = normalized.rsplit("/", 1)[-1]
+        exact = normalized in paths or filename in paths
+        return not exact, -len(terms & _path_terms(normalized))
+
+    return priority
 
 
 def unfenced_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
@@ -505,11 +615,11 @@ def named_transparency_kind(path: str) -> str | None:
     return None
 
 
-def _disclosure_notebook(path: str) -> bool:
-    notebook = PurePosixPath(path)
-    directories = notebook.parts[:-1]
+def _disclosure_document(path: str) -> bool:
+    document = PurePosixPath(path)
+    directories = document.parts[:-1]
     return (any(part.casefold() in DOCUMENTATION_DIRECTORIES for part in directories)
-            or any(MODEL_CARD.search(part) for part in (*directories, notebook.stem))
+            or any(MODEL_CARD.search(part) for part in (*directories, document.stem))
             or named_transparency_kind(path) is not None)
 
 
@@ -517,6 +627,14 @@ def is_model_card_path(path: str) -> bool:
     file = PurePosixPath(path)
     named_card = (_is_text(path) or not file.suffix) and MODEL_CARD.search(file.stem)
     return bool(named_card or (_is_text(path) and any(MODEL_CARD.search(part) for part in file.parts[:-1])))
+
+
+def _named_model_card(path: str) -> bool:
+    file = PurePosixPath(path)
+    return bool(MODEL_CARD.search(file.stem) or is_model_card_path(path) or (
+        file.suffix.casefold() in UNSUPPORTED_DOCUMENT_EXTENSIONS
+        and any(MODEL_CARD.search(part) for part in file.parts[:-1])
+    ))
 
 
 def _linked_path(target: str, source: str, snapshot: RepositorySnapshot) -> str | None:

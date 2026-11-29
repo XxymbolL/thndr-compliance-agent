@@ -58,6 +58,8 @@ def repo_transport(*, truncated=False, file_status=200, objective=False, extra_d
             return httpx.Response(200, json=[{"path": file} for file in contents if "/" not in file])
         if objective and path.endswith("/SECURITY.md"):
             return httpx.Response(404)
+        if path == "/readme" and "README.md" not in contents:
+            return httpx.Response(404)
         file_path = "README.md" if path == "/readme" else path.removeprefix("/contents/")
         assert file_path in contents
         if file_path == blocked_path:

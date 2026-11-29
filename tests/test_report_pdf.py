@@ -22,7 +22,7 @@ def test_pdf_preserves_findings_remediation_and_pinned_links():
         unreviewed=tuple(f"docs/subdirectory/candidate-{number:03d}.md" for number in range(115)),
         unavailable=(("docs/restricted.md", "GitHub API rate limit reached."),),
         issues=("The inventory was truncated.",),
-        excluded_notebooks=("examples/demo.ipynb",),
+        outside_scope=("examples/demo.ipynb",),
     )
     assessment = AssessmentResult(
         snapshot,
@@ -32,14 +32,13 @@ def test_pdf_preserves_findings_remediation_and_pinned_links():
             ControlResult("Licensing", "Approved license", Finding("PASS", "GitHub identifies MIT.",
                 source_url=snapshot.file_url("LICENSE"))),
             ControlResult("Model Documentation", "Model card", Finding("UNKNOWN", "Could not read docs/restricted.md.",
-                remediation="Retry at this commit.")),
+                remediation="Retry at this commit.", coverage=coverage)),
             ControlResult("AI Transparency", "Intended use and limitations", Finding("PASS", "Both are documented.",
-                citations=(use, limitation))),
+                citations=(use, limitation), coverage=ReviewCoverage(("model-card.md",), (), (), (), ()))),
             ControlResult("Security", "In-repo policy", assess_security(snapshot, None)),
         ),
         (),
         assessed_at=datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc),
-        coverage=coverage,
     )
     markdown = render_markdown(assessment)
     reader = PdfReader(BytesIO(render_pdf(assessment)))
@@ -59,6 +58,9 @@ def test_pdf_preserves_findings_remediation_and_pinned_links():
     for report in (content, markdown):
         assert "Outside document review scope" in report
         assert "examples/demo.ipynb" in report
+        scope_report = report.split("Evidence coverage", 1)[1]
+        assert "Model Documentation" in scope_report and "AI Transparency" in scope_report
+        assert scope_report.index("docs/restricted.md") < scope_report.index("AI Transparency")
 
     links = set()
     for page in reader.pages:

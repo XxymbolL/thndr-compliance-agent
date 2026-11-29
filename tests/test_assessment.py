@@ -13,7 +13,7 @@ REPO = "https://github.com/openai/whisper"
 COMMIT = "b" * 40
 
 
-def github_fixture(readme_status=200, text="# Whisper", *, encoding="base64"):
+def github_fixture(readme_status=200, text="# Whisper", *, encoding="base64", tree_paths=(), license_text=None):
     def respond(request):
         if request.url.path.endswith("/whisper"):
             return httpx.Response(
@@ -21,9 +21,17 @@ def github_fixture(readme_status=200, text="# Whisper", *, encoding="base64"):
                 json={"full_name": "openai/whisper", "default_branch": "main", "private": False},
             )
         if "/commits/" in request.url.path:
-            return httpx.Response(200, json={"sha": COMMIT})
+            return httpx.Response(200, json={"sha": COMMIT, "commit": {"tree": {"sha": COMMIT}}})
+        if "/git/trees/" in request.url.path:
+            return httpx.Response(200, json={"sha": COMMIT, "truncated": False, "tree": [
+                {"path": path, "type": "blob", "mode": "100644"} for path in ("README.md", *tree_paths)
+            ]})
         if request.url.path.endswith("/license"):
-            return httpx.Response(200, json={"type": "file", "path": "LICENSE", "license": {"spdx_id": "MIT"}})
+            payload = {"type": "file", "path": "LICENSE", "license": {"spdx_id": "MIT"}}
+            if license_text is not None:
+                payload.update(license={"spdx_id": "NOASSERTION"}, encoding="base64",
+                               content=base64.b64encode(license_text.encode()).decode())
+            return httpx.Response(200, json=payload)
         if "/contents/" in request.url.path:
             return httpx.Response(404)
         assert request.url.path.endswith("/readme")
@@ -106,6 +114,7 @@ def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     assert not app.exception
     [license_source] = app.get("link_button")
     assert license_source.proto.url == f"{REPO}/blob/{COMMIT}/LICENSE"
+    app.radio(key="assessment_control").set_value("Model Documentation").run()
     assert [tab.label for tab in app.tabs] == ["Finding", "Evidence coverage"]
     assert [button.proto.label for button in app.get("download_button")] == [
         "Download Markdown report", "Download PDF",
@@ -171,19 +180,31 @@ def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
     from thndr_compliance.report import render_markdown
     from thndr_compliance.report_pdf import render_pdf
 
+    blocked = "docs/limitations.pdf"
+    license_text = "Example Research License\nThe software may be distributed for research use only."
+
     @contextmanager
     def fake_github_client():
-        with github_fixture(text=" ") as transport:
+        with github_fixture(text="# Repository\n\nSome limitations apply.", tree_paths=(blocked,),
+                            license_text=license_text) as transport:
             yield GitHubClient(transport)
 
     @contextmanager
     def fake_model():
         def reply(messages, info):
-            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
-                "documentation": {"status": "PASS"},
-                "licensing": {"status": "FAIL"},
-                "security": {"status": "PASS"},
-            })])
+            output = info.output_tools[0]
+            fields = output.parameters_json_schema["properties"]
+            if "identity" in fields:
+                decisions = {"identity": "other", "name": "Example Research License", "citations": [
+                    {"evidence_id": "file:LICENSE", "start_line": line, "end_line": line} for line in (1, 2)
+                ]}
+            elif "accepted" in fields:
+                decisions = {"accepted": True}
+            else:
+                decisions = {} if info.function_tools else {
+                    "model_documentation": {"status": "FAIL"}, "ai_transparency": {"status": "FAIL"},
+                }
+            return ModelResponse(parts=[ToolCallPart(output.name, decisions)])
         with AgentRuntime(FunctionModel(reply)) as model:
             yield model
 
@@ -201,7 +222,7 @@ def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
     assert "Agent review" not in pdf
     assert "Agent review" not in markdown
     assert app.radio(key="assessment_control").options == [
-        "Documentation · FAIL", "Licensing · PASS", "Model Documentation · UNKNOWN",
+        "Documentation · PASS", "Licensing · FAIL", "Model Documentation · FAIL",
         "AI Transparency · UNKNOWN", "Security · FAIL",
     ]
     for name, _, finding in result.controls:
@@ -210,3 +231,19 @@ def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
         assert any(finding.explanation in alert.value for alert in alerts)
         assert f"**Status** `{finding.status}`" in markdown.split(f"## {name}\n", 1)[1].split("\n## ", 1)[0]
         assert finding.explanation in pdf
+        if name == "Licensing":
+            links = [element.proto.url for element in app.get("link_button")]
+            pdf_links = {entry.get_object().get("/A", {}).get("/URI") for page in pages
+                         for entry in page.get("/Annots", ())}
+            for index, citation in enumerate(finding.citations, 1):
+                assert citation.source_url == f"{REPO}/blob/{COMMIT}/LICENSE#L{index}"
+                assert citation.source_url in links and citation.source_url in markdown and citation.source_url in pdf_links
+                assert citation.quote in [element.value for element in app.text]
+                assert citation.quote in pdf and citation.quote in markdown
+        if finding.coverage is not None:
+            assert "README.md" in [element.value for element in app.tabs[1].text]
+            markdown_coverage = markdown.split(f"### {name}\n", 1)[1].split("\n### ", 1)[0]
+            assert "README.md" in markdown_coverage
+            assert (blocked in markdown_coverage) == (name == "AI Transparency")
+            assert any(blocked in element.value for element in app.tabs[1].text) == (name == "AI Transparency")
+    assert f"{blocked} — The file format is unsupported" in pdf

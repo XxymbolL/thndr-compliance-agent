@@ -2,7 +2,8 @@
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Annotated
 from urllib.parse import unquote, urlsplit
@@ -10,12 +11,13 @@ from urllib.parse import unquote, urlsplit
 from pydantic import BaseModel, Field, StringConstraints
 from pydantic_ai import RunContext, Tool as AgentTool, ToolDefinition
 
-from thndr_compliance.assessment import Citation, CitationKind, ControlResult, FindingStatus, check_objective_controls
+from thndr_compliance.assessment import Citation, CitationKind, ControlResult, Finding, FindingStatus, check_objective_controls
 from thndr_compliance.evidence import (
-    ActivityEvent, EvidenceCatalog, ReviewCoverage, is_model_card_path, markdown_headings, source_context, unfenced_lines,
+    ActivityEvent, EvidenceCatalog, ReviewCoverage, filter_document_paths, is_model_card_path,
+    markdown_headings, source_context, unfenced_lines,
 )
 from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
-from thndr_compliance.retrieval import CHUNK_CHARS, EvidenceChunk
+from thndr_compliance.retrieval import CHUNK_CHARS, EvidenceChunk, document_chunks
 from thndr_compliance.timing import TurnBudget
 
 FACTS = "check_repository_facts"
@@ -69,6 +71,15 @@ class _TurnEvidence:
     inspected_catalog: bool = False
 
 
+@dataclass
+class AssessmentProgress:
+    reviewed: dict[str, set[int]] = field(default_factory=dict)
+    complete: set[str] = field(default_factory=set)
+    citations: set[Citation] = field(default_factory=set)
+    accepted: dict[str, tuple[Citation, ...]] = field(default_factory=dict)
+    rejected: set[tuple[Citation, ...]] = field(default_factory=set)
+
+
 def _line_excerpts(line: str) -> list[str]:
     """Split an oversized line into verbatim, numbered excerpts."""
     excerpts = []
@@ -92,10 +103,7 @@ def _without_links(text: str) -> str:
     return text
 
 
-def _card_prose(path: str, text: str, line: int, quote: str) -> bool:
-    dedicated = is_model_card_path(path)
-    if not dedicated and path.rsplit("/", 1)[-1].split(".", 1)[0].casefold() != "readme":
-        return False
+def _card_prose(text: str, line: int, quote: str, *, dedicated: bool) -> bool:
     card_level = None
     heading_end = -1
     lines = text.split("\n")
@@ -128,10 +136,16 @@ class EvidenceTools:
         self._turn = _TurnEvidence()
         self._facts: tuple[ControlResult, ...] | None = None
         self._refresh_facts = False
+        self._assessment = False
+        self.assessment_progress = AssessmentProgress()
 
     @property
     def snapshot(self) -> RepositorySnapshot:
         return self.catalog.snapshot
+
+    @property
+    def review_budget(self) -> int:
+        return EVIDENCE_BUDGET
 
     def bind(self, github: GitHubClient, *, snapshot: RepositorySnapshot | None = None) -> None:
         if snapshot is not None:
@@ -140,9 +154,10 @@ class EvidenceTools:
         self.github = github
         self.catalog.bind(github, snapshot or self.snapshot)
 
-    def begin_turn(self, *, retry_failed: bool = False, chat: bool = False) -> None:
+    def begin_turn(self, *, retry_failed: bool = False, chat: bool = False, assessment: bool = False) -> None:
         self.catalog.begin_turn(retry_failed=retry_failed, include_license=chat)
         self._refresh_facts = retry_failed
+        self._assessment = assessment
         self._turn = _TurnEvidence()
 
     def share_findings(self, findings: tuple[ControlResult, ...], *, prefix: str) -> list[dict]:
@@ -153,15 +168,13 @@ class EvidenceTools:
         self._turn.finding_references = {
             key: value for key, value in self._turn.finding_references.items() if not key.startswith(f"{prefix}:")
         }
-        file_prefix = f"https://github.com/{self.snapshot.repository.full_name}/blob/{self.snapshot.commit_sha}/"
+        file_prefix = self.snapshot.file_url("")
         for index, control in enumerate(findings):
             finding = control.finding
             reference_id = f"{prefix}:{index}"
-            source_url = finding.source_url if (finding.source_url or "").startswith(file_prefix) else None
-            self._turn.finding_references[reference_id] = FindingReference(
-                control.name, finding.status, finding.explanation, finding.missing_paths,
-                source_url, finding.remediation, finding.retest,
-            )
+            details = self.finding_details(control)
+            self._turn.finding_references[reference_id] = details
+            source_url = details.source_url
             citations = finding.citations
             if not citations and source_url and finding.excerpt:
                 citations = (Citation(source_url, finding.excerpt),)
@@ -191,6 +204,16 @@ class EvidenceTools:
     def finding_reference(self, evidence_id: str) -> FindingReference | None:
         return self._turn.finding_references.get(evidence_id)
 
+    def finding_details(self, control: ControlResult) -> FindingReference:
+        finding = control.finding
+        snapshot = self.snapshot
+        tree_url = f"https://github.com/{snapshot.repository.full_name}/tree/{snapshot.commit_sha}"
+        source_url = finding.source_url
+        if source_url and source_url != tree_url and not source_url.startswith(snapshot.file_url("")):
+            source_url = None
+        return FindingReference(control.name, finding.status, finding.explanation, finding.missing_paths,
+                                source_url, finding.remediation, finding.retest)
+
     def get_facts(self, *, origin: str) -> tuple[ControlResult, ...]:
         outcome = "cached"
         if self._facts is None or (self._refresh_facts and any(c.finding.retrieval_failed for c in self._facts)):
@@ -203,22 +226,38 @@ class EvidenceTools:
         self._refresh_facts = False
         return self._facts
 
-    def list_documents(self) -> dict:
+    def save_license_finding(self, finding: Finding) -> None:
+        if self._facts is not None:
+            self._facts = tuple(control._replace(finding=finding) if control.name == "Licensing" else control
+                                for control in self._facts)
+
+    def list_documents(self, query: str = "") -> dict:
         self._turn.inspected_catalog = True
-        coverage = self.catalog.discover(include_license=True)
+        if self._assessment:
+            scope = self.catalog.assessment_scope()
+            candidates, issues = scope.ai_transparency, scope.issues
+            paths = filter_document_paths(candidates, query)
+        else:
+            coverage, paths = self.catalog.document_paths(query)
+            candidates, issues = coverage.candidates, coverage.issues
+        limit = 40
         return {
-            "candidates": list(coverage.candidates[:100]),
-            "omitted_paths": max(0, len(coverage.candidates) - 100),
-            "issues": list(coverage.issues),
+            "candidates": list(paths[:limit]),
+            "total_candidates": len(candidates),
+            "omitted_paths": max(0, len(paths) - limit),
+            "issues": list(issues),
         }
 
     def read_document(self, path: str) -> dict:
-        document = self.catalog.read(path)
+        if self._assessment and path not in self.catalog.assessment_scope().ai_transparency:
+            raise GitHubError("The requested file is outside the assessment evidence scope.")
+        document = self.catalog.read(path, required=self._assessment)
         self._turn.inspected_catalog = True
         return self._share_lines(f"file:{path}", path, document.text, 1, whole_file=True)
 
-    def search_documents(self, query: str, limit: int) -> dict:
-        hits = self.catalog.search(query, limit=limit)
+    def search_documents(self, query: str, limit: int, *, fetch_unread: bool = True) -> dict:
+        paths = self.catalog.assessment_scope().ai_transparency if self._assessment else None
+        hits = self.catalog.search(query, limit=limit, fetch_unread=fetch_unread and paths is None, paths=paths)
         self._turn.inspected_catalog = True
         matches = self._share_search_hits(hits)
         result = {"matches": matches}
@@ -262,13 +301,27 @@ class EvidenceTools:
     def share_cached_matches(self, question: str) -> list[dict]:
         return self._share_search_hits(self.catalog.search_cached(question, limit=4))
 
-    def assessment_recovery_sources(self) -> list[dict]:
-        reviewed = self.reviewed_documents()
-        return [
-            self._numbered_source(key, source)
-            for key, source in self._turn.sources.items()
-            if source.text and (source.path not in reviewed or source.complete_document)
-        ]
+    def review_parts(self, path: str) -> list[EvidenceChunk]:
+        document = self.catalog.read(path, required=True)
+        if not document.text.strip():
+            return []
+        if len(document.text) <= self.review_budget:
+            return [EvidenceChunk(f"file:{path}", path, 1, document.text.count("\n") + 1,
+                                  document.text, self.snapshot.file_url(path))]
+        return document_chunks(self.snapshot, document, max_chars=min(CHUNK_CHARS, self.review_budget))
+
+    @contextmanager
+    def review_sources(self, parts: list[EvidenceChunk]) -> Iterator[list[dict]]:
+        previous = self._turn.sources
+        self._turn.sources = {
+            part.evidence_id if part.evidence_id.startswith("file:") and len(part.evidence_id) <= 400
+            else f"review:{index}": _SharedSource(part.path, part.text, part.start_line)
+            for index, part in enumerate(parts, start=1)
+        }
+        try:
+            yield [self._numbered_source(key, source) for key, source in self._turn.sources.items()]
+        finally:
+            self._turn.sources = previous
 
     def reviewed_documents(self) -> dict[str, str]:
         return {source.path: source.text for source in self._turn.sources.values() if source.complete_document}
@@ -341,7 +394,14 @@ class EvidenceTools:
             return None
         if kind == "model_card":
             document = self.catalog.cached_document(source.path)
-            if document is None or not _card_prose(source.path, document.text, start, quote):
+            if self._assessment:
+                scope = self.catalog.assessment_scope()
+                eligible = source.path in scope.model_documentation
+                dedicated = source.path in scope.cards and source.path != scope.readme
+            else:
+                dedicated = is_model_card_path(source.path)
+                eligible = dedicated or source.path.rsplit("/", 1)[-1].split(".", 1)[0].casefold() == "readme"
+            if document is None or not eligible or not _card_prose(document.text, start, quote, dedicated=dedicated):
                 return None
         permalink = self.snapshot.file_url(source.path, line=start)
         if end != start:
@@ -375,7 +435,7 @@ class EvidenceTools:
                              if path not in reviewed and path not in exposed and path not in unavailable),
             unavailable=coverage.unavailable,
             issues=tuple(issues),
-            excluded_notebooks=coverage.excluded_notebooks,
+            outside_scope=coverage.outside_scope,
         )
 
 
@@ -416,17 +476,18 @@ def framework_tools(
             return {"facts": evidence.share_findings(evidence.get_facts(origin="model"), prefix="fact")}
         return await invoke(FACTS, read)
 
-    async def list_candidate_documents() -> dict:
-        """List candidate document paths and evidence coverage limits."""
-        return await invoke("list_candidate_documents", evidence.list_documents)
+    async def list_candidate_documents(query: str = "") -> dict:
+        """List document paths at the pinned commit, optionally matching filename or directory terms."""
+        return await invoke("list_candidate_documents", lambda: evidence.list_documents(query))
 
     async def read_document(path: str) -> dict:
         """Read an in-scope document and return its numbered lines and evidence IDs."""
         return await invoke("read_document", lambda: evidence.read_document(path), path)
 
     async def search_repository_evidence(query: str, limit: int = 5) -> dict:
-        """Find numbered evidence passages in the active repository documents."""
-        return await invoke("search_repository_evidence", lambda: evidence.search_documents(query, limit))
+        """Find numbered evidence passages. During assessment, searches documents already fetched."""
+        return await invoke("search_repository_evidence",
+                            lambda: evidence.search_documents(query, limit, fetch_unread=chat))
 
     async def find_source_files(query: str) -> dict:
         """Find up to ten source or configuration paths by filename or path terms."""

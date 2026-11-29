@@ -47,14 +47,14 @@ python -m streamlit run app.py
 2. Select a control to inspect its evidence, decision, and remediation. Download the report as Markdown or PDF.
 3. In **Chat**, ask “What does the model card say about hallucinations?” Open **Sources** to check the citations.
 
-**Retry at this commit** repeats an incomplete assessment against the same revision.
+**Retry at this commit** resumes an incomplete review at the same revision using progress from the current session.
 
 ## Controls
 
 | Control | PASS criterion |
 | --- | --- |
 | Documentation | A README contains non-whitespace text. |
-| Licensing | GitHub identifies the repository license as MIT or Apache 2.0. |
+| Licensing | GitHub metadata or verified license text identifies MIT or Apache 2.0 for the repository. |
 | Model Documentation | A dedicated model card or a README section labeled “Model Card” describes the model. |
 | AI Transparency | Repository documents identify a specific intended use or audience and a concrete limitation for the same model. |
 | Security | The first existing file at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md` contains non-whitespace text. |
@@ -65,9 +65,9 @@ python -m streamlit run app.py
 
 Streamlit runs the Python backend in one process to keep setup simple. Each session keeps its assessment and chat tied to one Git commit so citations remain reproducible as the default branch changes.
 
-Python checks the README, license, and `SECURITY.md` through GitHub REST. Security checks for non-whitespace file content at the supported paths. A Pydantic AI agent selects evidence through bounded, read-only tools for the two document controls and chat. Python validates citation ranges against the text supplied to the agent, and a tool-free model pass checks whether the evidence supports the decision or claim.
+Python checks the README, license, and `SECURITY.md` through GitHub REST. The agent reviews the pinned license text when GitHub cannot identify it. A Pydantic AI agent filters paths in the pinned file tree and opens relevant documents during assessment. Python validates citation ranges, and a tool-free model pass checks whether the cited evidence supports the finding or chat claim.
 
-A document-based **FAIL** requires a complete inventory and full review of the in-scope candidates. Coverage lists generic notebooks outside documentation directories as outside scope when the notebook has no model-card or disclosure name and no candidate document links to it. Relevant notebooks and other unsupported document formats still block an absence finding.
+A document-based **FAIL** requires a complete inventory and full review of the control’s evidence. Model Documentation checks the main README for a Model Card section, conventionally named cards, and files the README explicitly links as model cards. AI Transparency also checks named intended-use and limitations documents and disclosure links from the README or cards. The assessment continues through these sources in batches. **UNKNOWN** identifies the required evidence or verification that could not be completed.
 
 ## Tests
 

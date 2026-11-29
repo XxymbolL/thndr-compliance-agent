@@ -27,6 +27,10 @@ class GitHubError(RuntimeError):
     """A GitHub retrieval failure that can be displayed to the reviewer."""
 
 
+class GitHubRateLimit(GitHubError):
+    """Further GitHub requests should wait for the rate limit to reset."""
+
+
 @dataclass(frozen=True)
 class Repository:
     owner: str
@@ -57,9 +61,15 @@ class DocumentEvidence:
 
 @dataclass(frozen=True)
 class LicenseEvidence:
-    path: str
+    path: str | None
     spdx_id: str | None
     document: DocumentEvidence | None = None
+    read_error: str | None = None
+    candidates: tuple[str, ...] = ()
+
+    @property
+    def identified(self) -> bool:
+        return bool(self.spdx_id and self.spdx_id.strip().casefold() not in {"", "none", "noassertion", "other"})
 
 
 @dataclass(frozen=True)
@@ -150,7 +160,9 @@ class GitHubClient:
         if tree_sha is None:
             raise GitHubError("The assessed commit's file tree could not be resolved.")
 
-        payload = _payload(self._get(f"{endpoint}/git/trees/{tree_sha}", params={"recursive": "1"}))
+        payload = _payload(self._get(
+            f"{endpoint}/git/trees/{tree_sha}", params={"recursive": "1"}, timeout_seconds=30.0,
+        ))
         entries = payload.get("tree")
         truncated = payload.get("truncated")
         if payload.get("sha") != tree_sha or not isinstance(entries, list) or not isinstance(truncated, bool):
@@ -191,8 +203,13 @@ class GitHubClient:
                 for item in entries
             ):
                 raise GitHubError("GitHub returned an invalid repository root listing.")
-            candidates = sorted(item["path"] for item in entries if LICENSE_PATH.fullmatch(item["path"]))
-            return LicenseEvidence(candidates[0], None) if candidates else None
+            candidates = tuple(sorted({item["path"] for item in entries
+                                       if item.get("type", "file") == "file" and LICENSE_PATH.fullmatch(item["path"])}))
+            if not candidates:
+                return None
+            if len(candidates) > 1:
+                return LicenseEvidence(None, None, candidates=candidates)
+            return self._read_license_candidate(snapshot, candidates[0], None)
 
         payload = _payload(response)
         path = payload.get("path")
@@ -207,7 +224,20 @@ class GitHubClient:
             except GitHubError:
                 # License identity remains available when its text cannot be shared.
                 pass
-        return LicenseEvidence(path, spdx_id if isinstance(spdx_id, str) else None, document)
+        spdx_id = spdx_id.strip() if isinstance(spdx_id, str) else None
+        evidence = LicenseEvidence(path, spdx_id, document)
+        if evidence.identified or (document is not None and "\0" not in document.text):
+            return evidence
+        return self._read_license_candidate(snapshot, path, spdx_id)
+
+    def _read_license_candidate(self, snapshot: RepositorySnapshot, path: str, spdx_id: str | None) -> LicenseEvidence:
+        try:
+            document = self.get_file(snapshot, path)
+            if document is None or "\0" in document.text:
+                raise GitHubError("GitHub did not return readable license text at the assessed commit.")
+        except GitHubError as error:
+            return LicenseEvidence(path, spdx_id, read_error=str(error))
+        return LicenseEvidence(path, spdx_id, document)
 
     def get_file(self, snapshot: RepositorySnapshot, path: str) -> DocumentEvidence | None:
         if not _is_file_path(path):
@@ -237,11 +267,13 @@ class GitHubClient:
         if commit.get("sha") != snapshot.commit_sha:
             raise GitHubError(f"{evidence_name} absence could not be confirmed at the assessed commit.")
 
-    def _get(self, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
+    def _get(
+        self, path: str, *, params: dict[str, str] | None = None, timeout_seconds: float = 10.0,
+    ) -> httpx.Response:
         url = f"{API_ROOT}{path}"
         attempt = 0
         while True:
-            timeout = request_seconds(10.0)
+            timeout = request_seconds(timeout_seconds)
             if timeout == 0:
                 raise GitHubError("The turn time budget expired before GitHub retrieval finished.")
             attempt += 1
@@ -251,7 +283,7 @@ class GitHubClient:
                     return self._runner.run(self._async_get(url, params, timeout))
                 return self._transport.get(url, params=params, follow_redirects=False, timeout=timeout)
             except (httpx.TimeoutException, TimeoutError):
-                retry = attempt == 1 and request_seconds(10.0) > 0
+                retry = attempt == 1 and request_seconds(timeout_seconds) > 0
                 logger.info("github_read_timeout attempt=%d retry=%s", attempt, retry)
                 if not retry:
                     raise GitHubError("GitHub did not respond in time. Try again.") from None
@@ -283,7 +315,7 @@ def _response_data(response: httpx.Response) -> Any:
         response.status_code == 403
         and ("retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0")
     ):
-        raise GitHubError("GitHub's API rate limit was reached. Try again when the limit resets.")
+        raise GitHubRateLimit("GitHub's API rate limit was reached. Try again when the limit resets.")
     if response.status_code in {401, 403}:
         raise GitHubError("GitHub denied access. Check the repository URL or GitHub token.")
     if response.status_code == 404:

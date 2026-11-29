@@ -446,6 +446,23 @@ class _AssessmentReviewRun:
                     else:
                         reviews[key].rejected.add(pair)
 
+    def review_scope(self, runtime: AgentRuntime, identity: dict, *,
+                     include_project_documents: bool) -> AssessmentScope:
+        with self.turn.measure("retrieval"):
+            scope = self.tools.assessment_scope(include_project_documents=include_project_documents)
+        self.verify(runtime, scope, identity)
+        while self.pending and self.turn.has_time("verification"):
+            batch = self.batch(scope)
+            with self.turn.measure("retrieval"):
+                expanded_scope = self.tools.assessment_scope(include_project_documents=include_project_documents)
+            if batch:
+                self.review(runtime, batch, expanded_scope, identity)
+                self.verify(runtime, expanded_scope, identity)
+            elif scope == expanded_scope:
+                break
+            scope = expanded_scope
+        return scope
+
     def coverage(self, scope: AssessmentScope, control: _DocumentControl) -> ReviewCoverage:
         progress = self.tools.assessment_progress
         paths = getattr(scope, control.key)
@@ -512,21 +529,13 @@ def _document_findings(
     for control in CONTROL_DEFINITIONS:
         progress.controls.setdefault(control.key, ControlReview())
     scope = AssessmentScope(None, (), (), ())
-    if runtime is not None or any(review.accepted for review in progress.controls.values()):
+    if runtime is not None:
+        scope = run.review_scope(runtime, identity, include_project_documents=False)
+        if run.pending and turn.has_time("verification"):
+            scope = run.review_scope(runtime, identity, include_project_documents=True)
+    elif any(review.accepted for review in progress.controls.values()):
         with turn.measure("retrieval"):
             scope = tools.assessment_scope()
-    if runtime is not None:
-        run.verify(runtime, scope, identity)
-        while run.pending and turn.has_time("verification"):
-            batch = run.batch(scope)
-            with turn.measure("retrieval"):
-                expanded_scope = tools.assessment_scope()
-            if batch:
-                run.review(runtime, batch, expanded_scope, identity)
-                run.verify(runtime, expanded_scope, identity)
-            elif scope == expanded_scope:
-                break
-            scope = expanded_scope
     turn.check_assessment_deadline()
 
     tree_url = f"https://github.com/{tools.snapshot.repository.full_name}/tree/{tools.snapshot.commit_sha}"
@@ -621,6 +630,14 @@ def run_assessment(
     turn.check_assessment_deadline()
     use_factory = model is None and open_model is not None and model_error is None
     identity = {"repository": snapshot.repository.full_name, "commit": snapshot.commit_sha}
+    if on_stage is not None:
+        on_stage("Checking objective controls…")
+    with turn.measure("retrieval"):
+        documentation, licensing, security = tools.get_facts(origin="assessment")
+    if on_activity is not None:
+        for event in tools.activity[activity_start:]:
+            on_activity(event)
+    turn.check_assessment_deadline()
     with ExitStack() as stack:
         if use_factory and open_model is not None:
             try:
@@ -631,15 +648,6 @@ def run_assessment(
             _select_evidence(model, tools, identity, turn, on_activity, on_stage) if model is not None else
             GatewayError(model_error or "The model API is unavailable.", reason="model_unavailable")
         )
-        if on_stage is not None:
-            on_stage("Checking objective controls…")
-        facts_start = len(tools.activity)
-        with turn.measure("retrieval"):
-            documentation, licensing, security = tools.get_facts(origin="assessment" if model else "fallback")
-        turn.check_assessment_deadline()
-        if on_activity is not None:
-            for event in tools.activity[facts_start:]:
-                on_activity(event)
         if licensing.finding.reason == "license_identity":
             if on_stage is not None:
                 on_stage("Reviewing the pinned license text…")

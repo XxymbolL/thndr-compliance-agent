@@ -19,6 +19,7 @@ API_ROOT = "https://api.github.com"
 REPOSITORY_PATH = re.compile(r"/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,104})/?")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 MAX_DOCUMENT_BYTES = 64 * 1024
+MAX_REVIEW_DOCUMENT_BYTES = 1_000_000
 SECURITY_PATHS = (".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md")
 LICENSE_PATH = re.compile(r"(?:licen[sc]es?|copying|unlicense)(?:[._-].+)?", re.IGNORECASE)
 
@@ -185,7 +186,7 @@ class GitHubClient:
         if response.status_code == 404:
             self._confirm_revision(snapshot, "README")
             return None
-        return _document(_payload(response), "README")
+        return _document(_payload(response), "README", max_bytes=MAX_REVIEW_DOCUMENT_BYTES)
 
     def get_license(self, snapshot: RepositorySnapshot) -> LicenseEvidence | None:
         endpoint = f"/repos/{snapshot.repository.full_name}"
@@ -239,14 +240,15 @@ class GitHubClient:
             return LicenseEvidence(path, spdx_id, read_error=str(error))
         return LicenseEvidence(path, spdx_id, document)
 
-    def get_file(self, snapshot: RepositorySnapshot, path: str) -> DocumentEvidence | None:
+    def get_file(self, snapshot: RepositorySnapshot, path: str, *,
+                 max_bytes: int = MAX_DOCUMENT_BYTES) -> DocumentEvidence | None:
         if not _is_file_path(path):
             raise GitHubError("The requested repository file path is invalid.")
         endpoint = f"/repos/{snapshot.repository.full_name}/contents/{quote(path)}"
         response = self._get(endpoint, params={"ref": snapshot.commit_sha})
         if response.status_code == 404:
             return None
-        document = _document(_payload(response), "repository document")
+        document = _document(_payload(response), "repository document", max_bytes=max_bytes)
         if document.path != path:
             raise GitHubError("GitHub returned a different file than requested.")
         return document
@@ -330,27 +332,29 @@ def _response_data(response: httpx.Response) -> Any:
         raise GitHubError("GitHub returned an unexpected response.") from None
 
 
-def _document(payload: dict[str, Any], label: str) -> DocumentEvidence:
+def _document(payload: dict[str, Any], label: str, *, max_bytes: int = MAX_DOCUMENT_BYTES) -> DocumentEvidence:
     path = payload.get("path")
+    if payload.get("type") != "file" or not isinstance(path, str) or not _is_file_path(path):
+        raise GitHubError(f"GitHub did not return a readable {label} file.")
+    size = payload.get("size")
+    if type(size) is int and size > max_bytes:
+        raise GitHubError(f"The {label} exceeds the evidence size limit.")
+
     content = payload.get("content")
-    if (
-        payload.get("type") != "file"
-        or not isinstance(path, str)
-        or not _is_file_path(path)
-        or payload.get("encoding") != "base64"
-        or not isinstance(content, str)
-    ):
+    if payload.get("encoding") != "base64" or not isinstance(content, str):
         raise GitHubError(f"GitHub did not return a readable {label} file.")
     encoded = "".join(content.splitlines())
-    if len(encoded) > 4 * ((MAX_DOCUMENT_BYTES + 2) // 3):
+    if len(encoded) > 4 * ((max_bytes + 2) // 3):
         raise GitHubError(f"The {label} exceeds the evidence size limit.")
     try:
         data = base64.b64decode(encoded, validate=True)
         text = data.decode("utf-8-sig")
     except ValueError:
         raise GitHubError(f"GitHub returned a {label} that could not be decoded as text.") from None
-    if len(data) > MAX_DOCUMENT_BYTES:
+    if len(data) > max_bytes:
         raise GitHubError(f"The {label} exceeds the evidence size limit.")
+    if size is not None and (type(size) is not int or size != len(data)):
+        raise GitHubError(f"GitHub returned an inconsistent {label} file size.")
     return DocumentEvidence(path, text)
 
 

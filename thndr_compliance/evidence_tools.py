@@ -16,7 +16,7 @@ from thndr_compliance.evidence import (
     ActivityEvent, AssessmentScope, EvidenceCatalog, ReviewCoverage, is_model_card_path,
     markdown_headings, source_context, unfenced_lines,
 )
-from thndr_compliance.github import GitHubClient, GitHubError, RepositorySnapshot
+from thndr_compliance.github import MAX_DOCUMENT_BYTES, GitHubClient, GitHubError, RepositorySnapshot
 from thndr_compliance.retrieval import CHUNK_CHARS, EvidenceChunk, document_chunks
 from thndr_compliance.timing import TurnBudget
 
@@ -260,8 +260,9 @@ class EvidenceTools:
             "issues": list(coverage.issues),
         }
 
-    def assessment_scope(self) -> AssessmentScope:
-        return self.catalog.assessment_scope(self.assessment_progress.selected)
+    def assessment_scope(self, *, include_project_documents: bool = True) -> AssessmentScope:
+        return self.catalog.assessment_scope(self.assessment_progress.selected,
+                                             include_project_documents=include_project_documents)
 
     def read_document(self, path: str, start_line: int = 1) -> dict:
         if start_line < 1:
@@ -326,7 +327,7 @@ class EvidenceTools:
         document = self.catalog.read(path, required=True)
         if not document.text.strip():
             return []
-        if len(document.text) <= self.review_budget:
+        if len(document.text) <= self.review_budget and len(document.text.encode("utf-8")) <= MAX_DOCUMENT_BYTES:
             return [EvidenceChunk(f"file:{path}", path, 1, document.text.count("\n") + 1,
                                   document.text, self.snapshot.file_url(path))]
         return document_chunks(self.snapshot, document, max_chars=min(CHUNK_CHARS, self.review_budget))

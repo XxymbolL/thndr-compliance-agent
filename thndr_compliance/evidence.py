@@ -9,6 +9,8 @@ from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 from thndr_compliance.github import (
+    MAX_DOCUMENT_BYTES,
+    MAX_REVIEW_DOCUMENT_BYTES,
     DocumentEvidence,
     FileInventory,
     GitHubClient,
@@ -114,16 +116,18 @@ class AssessmentScope:
     issues: tuple[str, ...]
     selected_cards: tuple[str, ...] = ()
     selected_disclosures: tuple[str, ...] = ()
+    project_documents: tuple[str, ...] = ()
 
     @property
     def model_documentation(self) -> tuple[str, ...]:
         readme = (self.readme,) if self.readme else ()
-        return tuple(dict.fromkeys((*self.selected_cards, *readme, *self.cards)))
+        return tuple(dict.fromkeys((*self.selected_cards, *readme, *self.cards, *self.project_documents)))
 
     @property
     def ai_transparency(self) -> tuple[str, ...]:
         readme = (self.readme,) if self.readme else ()
-        return tuple(dict.fromkeys((*self.selected_disclosures, *readme, *self.cards, *self.disclosures)))
+        return tuple(dict.fromkeys((*self.selected_disclosures, *readme, *self.cards, *self.disclosures,
+                                   *self.project_documents)))
 
 
 class EvidenceCatalog:
@@ -138,6 +142,7 @@ class EvidenceCatalog:
         self._inventory_error: str | None = None
         self._named_cards: tuple[str, ...] = ()
         self._named_disclosures: tuple[str, ...] = ()
+        self._project_documents: tuple[str, ...] = ()
         self._readme: DocumentEvidence | None = None
         self._readme_checked = False
         self._readme_error: str | None = None
@@ -231,6 +236,8 @@ class EvidenceCatalog:
                                    if _is_assessment_document(path, identified=True))
                 self._named_cards = tuple(path for path in documents if _named_model_card(path))
                 self._named_disclosures = tuple(path for path in documents if named_transparency_kind(path))
+                self._project_documents = tuple(path for path in documents if _is_project_document(path)
+                                                and _in_documentation_directory(PurePosixPath(path)))
             except GitHubError as error:
                 self._inventory_error = str(error)
                 if isinstance(error, GitHubRateLimit):
@@ -253,8 +260,7 @@ class EvidenceCatalog:
         self._load_inventory()
         paths = self._inventory.paths if self._inventory is not None else ()
         if project_documents:
-            paths = tuple(path for path in paths if _is_assessment_document(path)
-                          and not {"vendor", "third_party", "node_modules"}.intersection(path.casefold().split("/")[:-1]))
+            paths = tuple(path for path in paths if _is_project_document(path))
         matching = filter_document_paths(tuple(sorted(paths)), query)
         page = matching[offset:offset + 40]
         following = offset + len(page)
@@ -264,7 +270,8 @@ class EvidenceCatalog:
     def has_assessment_path(self, path: str) -> bool:
         return self._inventory is not None and path in self._inventory.paths
 
-    def assessment_scope(self, selected: dict[str, tuple[str, ...]] | None = None) -> AssessmentScope:
+    def assessment_scope(self, selected: dict[str, tuple[str, ...]] | None = None, *,
+                         include_project_documents: bool = True) -> AssessmentScope:
         self._load_inventory()
         selected = selected or {}
         selected_cards = tuple(path for path in selected.get("model_documentation", ())
@@ -287,7 +294,9 @@ class EvidenceCatalog:
 
         cards = dict.fromkeys((*self._named_cards, *linked(self._readme, "card")))
         disclosures = dict.fromkeys((*self._named_disclosures, *linked(self._readme, "disclosure")))
-        pending = list(dict.fromkeys((*selected_cards, *selected_disclosures, *cards, *disclosures)))
+        project_documents = self._project_documents if include_project_documents else ()
+        pending = list(dict.fromkeys((*selected_cards, *selected_disclosures, *cards, *disclosures,
+                                     *project_documents)))
         seen = set(pending)
         for path in pending:
             document = self.cached_document(path)
@@ -298,7 +307,7 @@ class EvidenceCatalog:
                         seen.add(target)
                         pending.append(target)
         return AssessmentScope(self._readme.path if self._readme else None, tuple(cards), tuple(disclosures), tuple(issues),
-                               selected_cards, selected_disclosures)
+                               selected_cards, selected_disclosures, project_documents)
 
     def document_paths(self, query: str = "") -> tuple[Coverage, tuple[str, ...]]:
         coverage = self.discover(include_license=True)
@@ -359,7 +368,8 @@ class EvidenceCatalog:
         if not required:
             self._read_attempts += 1
         try:
-            document = self._github.get_file(self.snapshot, path)
+            document = (self._github.get_file(self.snapshot, path, max_bytes=MAX_REVIEW_DOCUMENT_BYTES)
+                        if required else self._github.get_file(self.snapshot, path))
             if document is None:
                 raise GitHubError("The indexed document could not be read at the assessed commit.")
         except GitHubError as error:
@@ -402,7 +412,10 @@ class EvidenceCatalog:
             if len(self._source_reads) >= 4:
                 raise GitHubError("The source file limit for this question was reached.")
             self._source_reads.add(path)
-        if path not in self._documents:
+        document = self.cached_document(path)
+        if document is not None and len(document.text.encode("utf-8")) > MAX_DOCUMENT_BYTES:
+            raise GitHubError("The source file exceeds the evidence size limit.")
+        if document is None:
             try:
                 document = self._github.get_file(self.snapshot, path)
                 if document is None or "\0" in document.text:
@@ -411,7 +424,7 @@ class EvidenceCatalog:
                 self._unavailable[path] = str(error)
                 raise
             self._documents[path] = document
-        return self._documents[path]
+        return document
 
     def _source_inventory(self) -> FileInventory:
         self._load_inventory()
@@ -651,6 +664,11 @@ def _is_assessment_document(path: str, *, identified: bool = False) -> bool:
 
 def _in_documentation_directory(file: PurePosixPath) -> bool:
     return any(part.casefold() in DOCUMENTATION_DIRECTORIES for part in file.parts[:-1])
+
+
+def _is_project_document(path: str) -> bool:
+    return (_is_assessment_document(path)
+            and not {"vendor", "third_party", "node_modules"}.intersection(path.casefold().split("/")[:-1]))
 
 
 def named_transparency_kind(path: str) -> str | None:

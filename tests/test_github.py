@@ -88,6 +88,34 @@ def test_resolves_default_branch_and_pins_readme_to_commit():
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("size", [1_000_000, 1_000_001])
+def test_large_review_document_byte_limit_preserves_other_reads(size):
+    path = "docs/overview.md"
+    data = ("界" * (size // 3) + " " * (size % 3)).encode()
+
+    def respond(request):
+        assert request.url.params["ref"] == COMMIT
+        name = "README.md" if request.url.path.endswith("/readme") else path
+        return httpx.Response(200, json={
+            "type": "file", "path": name, "encoding": "base64",
+            "size": size, "content": base64.b64encode(data).decode(),
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        github = GitHubClient(transport)
+        snapshot = RepositorySnapshot(parse_repository_url("https://github.com/example/research"), "main", COMMIT)
+        with pytest.raises(GitHubError, match="evidence size limit"):
+            github.get_file(snapshot, path)
+        if size <= 1_000_000:
+            assert github.get_readme(snapshot).text.encode() == data
+            assert github.get_file(snapshot, path, max_bytes=1_000_000).text.encode() == data
+        else:
+            with pytest.raises(GitHubError, match="evidence size limit"):
+                github.get_readme(snapshot)
+            with pytest.raises(GitHubError, match="evidence size limit"):
+                github.get_file(snapshot, path, max_bytes=1_000_000)
+
+
 @pytest.mark.parametrize("commit_status", [200, 404])
 def test_readme_not_found_is_confirmed_against_the_pinned_commit(commit_status):
     def respond(request):

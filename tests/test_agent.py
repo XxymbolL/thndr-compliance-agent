@@ -11,7 +11,7 @@ from thndr_compliance.agent import run_assessment
 from thndr_compliance.chat import ask
 from thndr_compliance.evidence_tools import EvidenceReference, EvidenceTools
 from thndr_compliance.github import GitHubClient
-from thndr_compliance.runtime import AgentRuntime
+from thndr_compliance.runtime import AgentRuntime, GatewayError
 from thndr_compliance.timing import AssessmentPaused, TurnBudget
 
 
@@ -30,6 +30,8 @@ def test_license_text_supplies_the_canonical_finding(identity, name, terms, bloc
         output = info.output_tools[0]
         if info.function_tools:
             return ModelResponse(parts=[ToolCallPart(output.name, {})])
+        if "text" in output.parameters_json_schema["properties"]:
+            raise OutputTokenLimitExceeded("Could not phrase the saved finding.")
         context = json.loads(next(part.content for message in messages for part in message.parts
                                   if isinstance(part, UserPromptPart)))
         assert terms in context["source"]["text"]
@@ -49,7 +51,10 @@ def test_license_text_supplies_the_canonical_finding(identity, name, terms, bloc
             result = run_assessment(github, SNAPSHOT, model, tools=tools)
             direct = ask(model, EvidenceTools(github, SNAPSHOT), "Which license does this repository use?")
         finding = result.controls[1].finding
-        saved = ask(None, tools, "Which license does this repository use?", report=result)
+        def offline_model():
+            raise GatewayError("The model API is unavailable.")
+
+        saved = ask(None, tools, "Which license does this repository use?", report=result, open_model=offline_model)
         assert run_assessment(github, SNAPSHOT, tools=tools, resume=True).controls[1].finding == finding
 
     assert finding.status == expected

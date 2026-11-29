@@ -247,11 +247,14 @@ class EvidenceCatalog:
             self._discover_license()
         return self.coverage()
 
-    def assessment_paths(self, query: str = "", offset: int = 0) -> dict:
+    def assessment_paths(self, query: str = "", offset: int = 0, *, project_documents: bool = False) -> dict:
         if offset < 0:
             raise ValueError("Use a nonnegative path offset.")
         self._load_inventory()
         paths = self._inventory.paths if self._inventory is not None else ()
+        if project_documents:
+            paths = tuple(path for path in paths if _is_document(path)
+                          and not {"vendor", "third_party", "node_modules"}.intersection(path.casefold().split("/")[:-1]))
         matching = filter_document_paths(tuple(sorted(paths)), query)
         page = matching[offset:offset + 40]
         following = offset + len(page)

@@ -22,6 +22,7 @@ from thndr_compliance.timing import TurnBudget
 
 FACTS = "check_repository_facts"
 EVIDENCE_BUDGET = 48_000
+READ_PAGE_LINES = 80
 MAX_CITATION_CHARS = CHUNK_CHARS
 EXCERPT_ID = re.compile(r"excerpt:(.+):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})")
 CARD_HEADING = re.compile(r"\bmodel[-_ ]card\b", re.IGNORECASE)
@@ -262,10 +263,19 @@ class EvidenceTools:
     def assessment_scope(self) -> AssessmentScope:
         return self.catalog.assessment_scope(self.assessment_progress.selected)
 
-    def read_document(self, path: str) -> dict:
+    def read_document(self, path: str, start_line: int = 1) -> dict:
+        if start_line < 1:
+            raise ValueError("Start at line 1 or later.")
         document = self.catalog.read(path)
+        lines = document.text.split("\n")
+        if start_line > len(lines):
+            raise ValueError("The start line is beyond the end of the file.")
         self._turn.inspected_catalog = True
-        return self._share_lines(f"file:{path}", path, document.text, 1, whole_file=True)
+        end_line = min(start_line + READ_PAGE_LINES - 1, len(lines))
+        key = f"file:{path}" if start_line == 1 else f"document:{path}:{start_line}"
+        text = "\n".join(lines[start_line - 1:end_line])
+        result = self._share_lines(key, path, text, start_line, whole_file=start_line == 1 and end_line == len(lines))
+        return result | {"next_line": end_line + 1 if end_line < len(lines) and not result["truncated"] else None}
 
     def search_documents(self, query: str, limit: int) -> dict:
         hits = self.catalog.search(query, limit=limit)
@@ -306,7 +316,7 @@ class EvidenceTools:
         lines = document.text.split("\n")
         if start_line > len(lines):
             raise ValueError("The start line is beyond the end of the file.")
-        text = "\n".join(lines[start_line - 1:start_line + 79])
+        text = "\n".join(lines[start_line - 1:start_line + READ_PAGE_LINES - 1])
         return self._share_lines(f"source:{path}:{start_line}", path, text, start_line) | {"total_lines": len(lines)}
 
     def share_cached_matches(self, question: str) -> list[dict]:
@@ -501,9 +511,9 @@ def framework_tools(
         """Search paths in the pinned file tree by path terms. Continue with next_offset."""
         return await invoke("list_repository_files", lambda: evidence.catalog.assessment_paths(query, offset), query)
 
-    async def read_document(path: str) -> dict:
-        """Read an in-scope document and return its numbered lines and evidence IDs."""
-        return await invoke("read_document", lambda: evidence.read_document(path), path)
+    async def read_document(path: str, start_line: int = 1) -> dict:
+        """Read up to 80 numbered document lines. Use next_line to continue when relevant."""
+        return await invoke("read_document", lambda: evidence.read_document(path, start_line), path)
 
     async def search_repository_evidence(query: str, limit: int = 5) -> dict:
         """Find numbered evidence passages from repository documents."""

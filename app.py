@@ -325,7 +325,7 @@ def _chat_message(turn, index):
                     if finding.retest:
                         st.text(f"Retest: {finding.retest}")
         if turn.citations:
-            with st.expander(f"Sources · {len(turn.citations)}", expanded=True):
+            with st.expander(f"Sources · {len(turn.citations)}"):
                 for number, citation in enumerate(turn.citations, 1):
                     st.text(citation.quote)
                     st.markdown(f"[Open source {number}]({citation.source_url})")

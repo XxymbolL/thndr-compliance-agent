@@ -112,14 +112,18 @@ class AssessmentScope:
     cards: tuple[str, ...]
     disclosures: tuple[str, ...]
     issues: tuple[str, ...]
+    selected_cards: tuple[str, ...] = ()
+    selected_disclosures: tuple[str, ...] = ()
 
     @property
     def model_documentation(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys((self.readme, *self.cards))) if self.readme else self.cards
+        readme = (self.readme,) if self.readme else ()
+        return tuple(dict.fromkeys((*self.selected_cards, *readme, *self.cards)))
 
     @property
     def ai_transparency(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys((*self.model_documentation, *self.disclosures)))
+        readme = (self.readme,) if self.readme else ()
+        return tuple(dict.fromkeys((*self.selected_disclosures, *readme, *self.cards, *self.disclosures)))
 
 
 class EvidenceCatalog:
@@ -243,8 +247,25 @@ class EvidenceCatalog:
             self._discover_license()
         return self.coverage()
 
-    def assessment_scope(self) -> AssessmentScope:
+    def assessment_paths(self, query: str = "", offset: int = 0) -> dict:
+        if offset < 0:
+            raise ValueError("Use a nonnegative path offset.")
         self._load_inventory()
+        paths = self._inventory.paths if self._inventory is not None else ()
+        matching = filter_document_paths(tuple(sorted(paths)), query)
+        page = matching[offset:offset + 40]
+        following = offset + len(page)
+        return {"paths": page, "next_offset": following if following < len(matching) else None,
+                "issues": self._discovery_issues()}
+
+    def has_assessment_path(self, path: str) -> bool:
+        return self._inventory is not None and path in self._inventory.paths
+
+    def assessment_scope(self, selected: dict[str, tuple[str, ...]] | None = None) -> AssessmentScope:
+        self._load_inventory()
+        selected = selected or {}
+        selected_cards = selected.get("model_documentation", ())
+        selected_disclosures = selected.get("ai_transparency", ())
         try:
             self.get_readme()
         except GitHubError:
@@ -259,11 +280,20 @@ class EvidenceCatalog:
                     ):
                         yield path
 
-        cards = tuple(dict.fromkeys((*self._named_cards, *linked(self._readme, "card"))))
+        cards = dict.fromkeys((*self._named_cards, *linked(self._readme, "card")))
         disclosures = dict.fromkeys((*self._named_disclosures, *linked(self._readme, "disclosure")))
-        for path in cards:
-            disclosures.update(dict.fromkeys(linked(self.cached_document(path), "disclosure")))
-        return AssessmentScope(self._readme.path if self._readme else None, cards, tuple(disclosures), tuple(issues))
+        pending = list(dict.fromkeys((*selected_cards, *selected_disclosures, *cards, *disclosures)))
+        seen = set(pending)
+        for path in pending:
+            document = self.cached_document(path)
+            for kind, paths in (("card", cards), ("disclosure", disclosures)):
+                for target in linked(document, kind):
+                    paths[target] = None
+                    if target not in seen:
+                        seen.add(target)
+                        pending.append(target)
+        return AssessmentScope(self._readme.path if self._readme else None, tuple(cards), tuple(disclosures), tuple(issues),
+                               selected_cards, selected_disclosures)
 
     def document_paths(self, query: str = "") -> tuple[Coverage, tuple[str, ...]]:
         coverage = self.discover(include_license=True)

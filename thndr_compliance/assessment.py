@@ -58,7 +58,6 @@ class AssessmentResult:
     controls: tuple[ControlResult, ...]
     activity: tuple[ActivityEvent, ...]
     assessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    coverage: ReviewCoverage | None = None
 
 
 def check_objective_controls(
@@ -135,7 +134,8 @@ def assess_license(snapshot: RepositorySnapshot, evidence: LicenseEvidence | Non
         )
     if evidence.path is None:
         return Finding(
-            "UNKNOWN", f"Multiple license candidates exist at the repository root ({', '.join(evidence.candidates)}).",
+            "FAIL", f"Multiple license candidates exist at the repository root ({', '.join(evidence.candidates)}), "
+                    "and no approved governing license could be established.",
             source_url=f"https://github.com/{snapshot.repository.full_name}/tree/{snapshot.commit_sha}",
             remediation="Clarify which license applies to the repository and assess that revision.",
             reason="license_conflict",

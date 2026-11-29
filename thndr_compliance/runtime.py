@@ -86,14 +86,14 @@ class AgentRuntime:
     def run(
         self, instructions: str, prompt: str, output_type: type[Output], *,
         turn: TurnBudget, phase: Phase, tools: Sequence[Tool] = (),
-        request_limit: int = 1, max_tokens: int | None = None,
+        request_limit: int | None = 1, max_tokens: int | None = None,
         validate: Callable[[Output], Output] | None = None,
     ) -> Output:
         if max_tokens is None:
             max_tokens = 8_192 if phase in ("synthesis", "verification") else 4_096
         agent = Agent(
             self.model, instructions=instructions, output_type=output_type, tools=tools,
-            retries={"tools": 1, "output": int(request_limit > 1)},
+            retries={"tools": 1, "output": int(request_limit is None or request_limit > 1)},
             model_settings=ModelSettings(
                 timeout=self.timeout, request_timeout=self.timeout, max_tokens=max_tokens,
             ),
@@ -105,7 +105,7 @@ class AgentRuntime:
         async def complete(timeout: float) -> Output:
             result = await agent.run(
                 prompt, timeout=timeout,
-                usage_limits=UsageLimits(request_limit=request_limit, tool_calls_limit=24),
+                usage_limits=UsageLimits(request_limit=request_limit, tool_calls_limit=None if request_limit is None else 24),
             )
             return result.output
 

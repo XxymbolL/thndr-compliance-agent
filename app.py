@@ -13,8 +13,8 @@ from thndr_compliance.github import GitHubError, open_github_client, parse_repos
 from thndr_compliance.runtime import (
     DEFAULT_ASSESSMENT_TIMEOUT_SECONDS, GatewayError, agent_runtime_from_env, turn_budget,
 )
-from thndr_compliance.timing import TurnBudget
-from thndr_compliance.report import COVERAGE_DESCRIPTION, citation_label, render_markdown, status_counts
+from thndr_compliance.timing import AssessmentPaused, TurnBudget
+from thndr_compliance.report import COVERAGE_DESCRIPTION, STATUS_DEFINITIONS, citation_label, render_markdown, status_counts
 from thndr_compliance.report_pdf import render_pdf
 
 
@@ -22,6 +22,7 @@ get_logger("thndr_compliance")
 
 TOOL_LABELS = {
     "check_repository_facts": "Check repository facts",
+    "list_repository_files": "Search the repository file tree",
     "list_candidate_documents": "List evidence files",
     "read_document": "Read document",
     "search_repository_evidence": "Search repository evidence",
@@ -55,6 +56,7 @@ def _context(github, repository, *, refresh=False):
     st.session_state.pop("assessment_result", None)
     st.session_state.pop("assessment_pdf", None)
     st.session_state.pop("assessment_control", None)
+    st.session_state.pop("assessment_paused", None)
     st.session_state["chat_history"] = ()
     return tools
 
@@ -94,9 +96,11 @@ def _assessment_overview(result):
                       key="assessment_overview"):
         with st.container(key="assessment_totals", gap=None):
             st.html(f'<div class="th-status-row">{chips}</div>')
-            st.caption(f"Assessed {result.assessed_at.isoformat(timespec='seconds')}")
+            st.caption(f"Assessed {result.assessed_at.isoformat(timespec='seconds')}",
+                       help="\n\n".join(f"**{status}** means {definition}"
+                                        for status, definition in STATUS_DEFINITIONS.items()))
         with st.container(horizontal=True, key="assessment_actions", gap="small"):
-            if counts["UNKNOWN"]:
+            if counts["UNKNOWN"] and not st.session_state.get("assessment_paused"):
                 st.button(
                     "Retry at this commit", icon=":material/refresh:",
                     on_click=lambda: st.session_state.update(retry_assessment=True),
@@ -167,7 +171,7 @@ def _render_assessment(result):
         )
     with detail, st.container(border=True, key="finding_inspector"):
         control = controls[selected]
-        coverage = control.finding.coverage or result.coverage
+        coverage = control.finding.coverage
         if coverage is None:
             _render_finding(control)
         else:
@@ -202,25 +206,36 @@ def _assessment_page(repository_url):
 
         try:
             repository = parse_repository_url(repository_url)
+            if not retry:
+                st.session_state.pop("assessment_paused", None)
             with open_github_client() as github:
                 with turn.measure("retrieval"):
                     tools = _context(github, repository, refresh=not retry)
                 result = run_assessment(
                     github, tools.snapshot, tools=tools, open_model=agent_runtime_from_env,
-                    on_stage=show_stage, on_activity=show_activity, model_error=config_error, turn=turn,
+                    on_stage=show_stage, on_activity=show_activity, model_error=config_error, turn=turn, resume=retry,
                 )
                 st.session_state["assessment_result"] = result
+                st.session_state.pop("assessment_paused", None)
             progress.update(label="Assessment completed", state="complete", expanded=False)
+        except AssessmentPaused:
+            st.session_state["assessment_paused"] = True
+            progress.update(label="Assessment paused", state="complete", expanded=False)
         except (ValueError, GitHubError) as error:
             turn.record(repository.full_name if isinstance(error, GitHubError) else "invalid", None,
                         {"assessment": "resolution"})
             progress.update(label="Assessment could not start", state="error", expanded=False)
             st.error(str(error))
 
+    paused = st.session_state.get("assessment_paused") and _matches_selection(repository_url)
+    if paused:
+        st.info("The assessment reached its time limit. Retry to continue at the pinned commit.")
+        st.button("Retry at this commit", icon=":material/refresh:", key="resume_paused_assessment",
+                  on_click=lambda: st.session_state.update(retry_assessment=True))
     result = st.session_state.get("assessment_result")
     if result is not None and _matches_selection(repository_url):
         _render_assessment(result)
-    else:
+    elif not paused:
         with st.container(border=True):
             st.markdown("**No assessment for this repository**" if repository_url else "**Select a repository**")
             st.caption("Run an assessment to see the five controls and their evidence." if repository_url

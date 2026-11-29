@@ -12,23 +12,24 @@ from thndr_compliance.chat import ask
 from thndr_compliance.evidence_tools import EvidenceReference, EvidenceTools
 from thndr_compliance.github import GitHubClient
 from thndr_compliance.runtime import AgentRuntime
-from thndr_compliance.timing import TurnBudget
+from thndr_compliance.timing import AssessmentPaused, TurnBudget
 
 
 @pytest.mark.parametrize(("identity", "name", "terms", "blocker", "expected"), [
     ("MIT", None, "Permission is hereby granted to use and distribute the software.", None, "PASS"),
     ("Apache-2.0", None, "Each contributor grants a copyright license for the Work.", None, "PASS"),
     ("other", "Example Source License", "Source code may be distributed for noncommercial use.", None, "FAIL"),
-    ("MIT", None, "Commercial use of the software is prohibited.", "terms", "UNKNOWN"),
-    ("other", "Example Model License", "The license applies solely to model checkpoints.", "scope", "UNKNOWN"),
+    ("MIT", None, "Commercial use of the software is prohibited.", "terms", "FAIL"),
+    ("other", "Example Model License", "The license applies solely to model checkpoints.", "scope", "FAIL"),
 ])
 def test_license_text_supplies_the_canonical_finding(identity, name, terms, blocker, expected):
     requests = []
     title = name or {"MIT": "MIT License", "Apache-2.0": "Apache License, Version 2.0"}[identity]
 
     def reply(messages, info):
-        assert not info.function_tools
         output = info.output_tools[0]
+        if info.function_tools:
+            return ModelResponse(parts=[ToolCallPart(output.name, {})])
         context = json.loads(next(part.content for message in messages for part in message.parts
                                   if isinstance(part, UserPromptPart)))
         assert terms in context["source"]["text"]
@@ -49,14 +50,13 @@ def test_license_text_supplies_the_canonical_finding(identity, name, terms, bloc
             direct = ask(model, EvidenceTools(github, SNAPSHOT), "Which license does this repository use?")
         finding = result.controls[1].finding
         saved = ask(None, tools, "Which license does this repository use?", report=result)
-        if expected != "UNKNOWN":
-            assert run_assessment(github, SNAPSHOT, tools=tools).controls[1].finding == finding
+        assert run_assessment(github, SNAPSHOT, tools=tools, resume=True).controls[1].finding == finding
 
     assert finding.status == expected
     assert len(requests) == 4
     assert saved.text == direct.text == f"Licensing · {expected}\n{finding.explanation}"
     assert saved.citations == direct.citations == finding.citations
-    if expected != "UNKNOWN":
+    if not blocker:
         assert (name or identity) in finding.explanation
         assert [citation.source_url for citation in finding.citations] == [SNAPSHOT.file_url("LICENSE", line=line)
                                                                            for line in (1, 2)]
@@ -64,6 +64,13 @@ def test_license_text_supplies_the_canonical_finding(identity, name, terms, bloc
         assert not finding.citations
         expected_blocker = "source code" if blocker == "scope" else "terms"
         assert expected_blocker in finding.explanation
+
+
+def test_empty_license_fails_without_a_model():
+    with repo_transport(objective=True, license_spdx="NOASSERTION", documents={"LICENSE": " \n"}) as transport:
+        finding = run_assessment(GitHubClient(transport), SNAPSHOT).controls[1].finding
+    assert finding.status == "FAIL"
+    assert finding.source_url == SNAPSHOT.file_url("LICENSE")
 
 
 def test_unreadable_license_is_retried_at_the_same_commit(monkeypatch):
@@ -148,20 +155,18 @@ def test_new_turn_resets_citable_sources_and_preserves_pinned_cache():
 
 
 def test_assessment_finishes_required_files_after_the_agent_stops():
-    cards = {f"models/{index}/model-card.md": "Details coming soon." for index in range(18)}
+    docs = {f"docs/model-overview-{index}.md": "Details coming soon." for index in range(18)}
 
     def reply(messages, info):
         output = info.output_tools[0].name
         if info.function_tools:
-            if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
-                return ModelResponse(parts=[ToolCallPart("read_document", {"path": "README.md"})])
-            return ModelResponse(parts=[ToolCallPart(output, {})])
+            return ModelResponse(parts=[ToolCallPart(output, {"ai_transparency": list(docs)})])
         return ModelResponse(parts=[ToolCallPart(output, {
             "model_documentation": {"status": "FAIL"}, "ai_transparency": {"status": "FAIL"},
         })])
 
     with repo_transport(objective=True, documents={
-        "README.md": "Install the library.", "docs/unrelated.md": "Setup notes.", **cards,
+        "README.md": "Install the library.", "docs/unrelated.md": "Setup notes.", **docs,
     }) as transport, AgentRuntime(FunctionModel(reply)) as model:
         github = GitHubClient(transport)
         tools = EvidenceTools(github, SNAPSHOT)
@@ -170,13 +175,16 @@ def test_assessment_finishes_required_files_after_the_agent_stops():
     for control in result.controls[2:4]:
         assert control.finding.status == "FAIL"
         assert control.finding.coverage.complete
-        assert set(control.finding.coverage.reviewed) == {"README.md", *cards}
+    assert result.controls[2].finding.coverage.reviewed == ("README.md",)
+    assert set(result.controls[3].finding.coverage.reviewed) == {"README.md", *docs}
+    assert "a specific intended use or a concrete limitation" in result.controls[3].finding.explanation
     assert tools.catalog.cached_document("docs/unrelated.md") is None
 
 
 def test_assessment_links_to_the_pinned_tree_when_no_sources_qualify():
     def reply(messages, info):
-        pytest.fail("A complete inventory with no eligible sources needs no model call.")
+        assert info.function_tools
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {})])
 
     with repo_transport(objective=True, documents={"docs/setup.md": "Install the package."}) as transport:
         with AgentRuntime(FunctionModel(reply)) as model:
@@ -203,8 +211,8 @@ def test_assessment_links_to_the_pinned_tree_when_no_sources_qualify():
 def test_assessment_scopes_unsupported_sources_before_publishing_absence(path, readme, truncated, statuses):
     def reply(messages, info):
         decisions = {} if info.function_tools else {
-            "model_documentation": {"status": "UNKNOWN"},
-            "ai_transparency": {"status": "UNKNOWN"},
+            "model_documentation": {"status": "FAIL"},
+            "ai_transparency": {"status": "FAIL"},
         }
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, decisions)])
 
@@ -237,24 +245,25 @@ def test_unsupported_document_scope_uses_disclosure_links(readme, complete):
 
 
 def test_assessment_filters_all_paths_without_fetching_documents():
-    target = "references/limitations.md"
+    target = "references/model-overview.md"
 
     def reply(messages, info):
         if not info.function_tools:
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
                 "model_documentation": {"status": "FAIL"}, "ai_transparency": {"status": "FAIL"},
             })])
-        results = {part.tool_name: part.content for message in messages for part in message.parts
-                   if isinstance(part, ToolReturnPart)}
+        results = [part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
         if not results:
-            return ModelResponse(parts=[
-                ToolCallPart("list_candidate_documents", {"query": "limitations"}),
-                ToolCallPart("search_repository_evidence", {"query": "limitations"}),
-            ])
-        assert results["list_candidate_documents"]["candidates"] == [target]
-        assert results["search_repository_evidence"]["matches"] == []
-        assert tools.catalog.coverage().read == ("README.md",)
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {})])
+            return ModelResponse(parts=[ToolCallPart("list_repository_files", {"query": "docs"})])
+        if len(results) == 1:
+            assert results[0]["next_offset"] == 40
+            return ModelResponse(parts=[ToolCallPart("list_repository_files", {"query": "docs", "offset": 40})])
+        if len(results) == 2:
+            assert "docs/040.md" in results[1]["paths"]
+            return ModelResponse(parts=[ToolCallPart("list_repository_files", {"query": "model-overview"})])
+        assert target in results[2]["paths"]
+        assert tools.catalog.cached_document(target) is None
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"ai_transparency": [target]})])
 
     with repo_transport(objective=True, documents={
         "README.md": "# Demo",
@@ -273,13 +282,12 @@ def test_assessment_filters_all_paths_without_fetching_documents():
 def test_assessment_publishes_five_controls_with_verified_document_evidence():
     def reply(messages, info):
         output = info.output_tools[0].name
-        if not info.function_tools:
+        if info.function_tools:
+            return ModelResponse(parts=[ToolCallPart(output, {"ai_transparency": ["docs/other-evidence.md"]})])
+        if "accepted" in info.output_tools[0].parameters_json_schema["properties"]:
             return ModelResponse(parts=[ToolCallPart(output, {
                 "accepted": ["model_documentation", "ai_transparency"],
             })])
-        assert "read_source" not in {tool.name for tool in info.function_tools}
-        if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
-            return ModelResponse(parts=[ToolCallPart("read_document", {"path": "models/model_card.md"})])
         def cite(line, kind):
             return {"evidence_id": "file:models/model_card.md",
                     "start_line": line, "end_line": line, "kind": kind}
@@ -288,14 +296,22 @@ def test_assessment_publishes_five_controls_with_verified_document_evidence():
             "ai_transparency": {"status": "PASS", "citations": [cite(2, "intended_use"), cite(3, "limitation")]},
         })])
     card = "A sequence-to-sequence model.\nUsed for speech transcription.\nAccuracy drops in noisy rooms."
-    with repo_transport(objective=True, extra_documents={"models/model_card.md": card}) as transport:
+    with repo_transport(objective=True, blocked_path="docs/other-evidence.md", documents={
+        "README.md": "# Demo", "models/model_card.md": card, "docs/other-evidence.md": "Unreadable evidence.",
+    }) as transport:
+        github = GitHubClient(transport)
+        tools = EvidenceTools(github, SNAPSHOT)
         with AgentRuntime(FunctionModel(reply)) as model:
-            result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+            result = run_assessment(github, SNAPSHOT, model, tools=tools)
+        retried = run_assessment(github, SNAPSHOT, tools=tools, resume=True)
 
     assert [finding.status for _, _, finding in result.controls] == ["PASS", "PASS", "PASS", "PASS", "FAIL"]
     assert result.controls[2][2].source_url == SNAPSHOT.file_url("models/model_card.md", line=1)
     assert result.controls[3][2].citations[1].quote == "Accuracy drops in noisy rooms."
-    assert "models/model_card.md" in result.controls[2].finding.coverage.partial
+    assert "models/model_card.md" in result.controls[2].finding.coverage.reviewed
+    assert not result.controls[2].finding.coverage.unavailable
+    assert result.controls[3].finding.coverage.unavailable[0][0] == "docs/other-evidence.md"
+    assert retried.controls[2:4] == result.controls[2:4]
 
 
 def test_assessment_combines_citations_from_different_batches(monkeypatch):
@@ -305,7 +321,7 @@ def test_assessment_combines_citations_from_different_batches(monkeypatch):
     def reply(messages, info):
         output = info.output_tools[0]
         if info.function_tools:
-            return ModelResponse(parts=[ToolCallPart(output.name, {})])
+            return ModelResponse(parts=[ToolCallPart(output.name, {"ai_transparency": ["docs/model-overview.md"]})])
         context = json.loads(next(part.content for message in messages for part in message.parts
                                   if isinstance(part, UserPromptPart)))
         if "accepted" in output.parameters_json_schema["properties"]:
@@ -315,7 +331,7 @@ def test_assessment_combines_citations_from_different_batches(monkeypatch):
             return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["ai_transparency"]})])
         sources = context["sources"]
         reviewed.append(tuple(source["path"] for source in sources))
-        kinds = {"intended-use.md": "intended_use", "limitations.md": "limitation"}
+        kinds = {"docs/model-overview.md": "intended_use", "limitations.md": "limitation"}
         citations = [
             {"evidence_id": source["evidence_id"], "start_line": source["start_line"],
              "end_line": source["start_line"], "kind": kinds[source["path"]]}
@@ -327,17 +343,17 @@ def test_assessment_combines_citations_from_different_batches(monkeypatch):
         })])
 
     with repo_transport(objective=True, documents={
-        "README.md": "A speech model.", "intended-use.md": "Intended for automatic speech recognition.",
+        "README.md": "A speech model.", "docs/model-overview.md": "Intended for automatic speech recognition.",
         "limitations.md": "This model performs poorly in noisy rooms.",
     }) as transport, AgentRuntime(FunctionModel(reply)) as model:
         result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
 
-    assert reviewed == [("README.md",), ("intended-use.md",), ("limitations.md",)]
+    assert set(reviewed) == {("README.md",), ("docs/model-overview.md",), ("limitations.md",)}
     assert result.controls[2].finding.status == "FAIL"
     finding = result.controls[3].finding
     assert finding.status == "PASS"
     assert [citation.source_url for citation in finding.citations] == [
-        SNAPSHOT.file_url("intended-use.md", line=1), SNAPSHOT.file_url("limitations.md", line=1),
+        SNAPSHOT.file_url("docs/model-overview.md", line=1), SNAPSHOT.file_url("limitations.md", line=1),
     ]
 
 
@@ -352,6 +368,8 @@ def test_assessment_retry_resumes_the_unreviewed_ranges(monkeypatch):
             return ModelResponse(parts=[ToolCallPart(output, {})])
         context = json.loads(next(part.content for message in messages for part in message.parts
                                   if isinstance(part, UserPromptPart)))
+        assert all(set(source["controls"]) == {"model_documentation", "ai_transparency"}
+                   for source in context["sources"])
         reviewed.extend(source["start_line"] for source in context["sources"])
         if len(reviewed) == 1:
             turn.started -= 601
@@ -364,19 +382,70 @@ def test_assessment_retry_resumes_the_unreviewed_ranges(monkeypatch):
     }) as transport, AgentRuntime(FunctionModel(reply)) as model:
         github = GitHubClient(transport)
         tools = EvidenceTools(github, SNAPSHOT)
-        interrupted = run_assessment(github, SNAPSHOT, model, tools=tools, turn=turn)
+        with pytest.raises(AssessmentPaused):
+            run_assessment(github, SNAPSHOT, model, tools=tools, turn=turn)
         assert reviewed == [1]
-        completed = run_assessment(github, SNAPSHOT, model, tools=tools)
+        completed = run_assessment(github, SNAPSHOT, model, tools=tools, resume=True)
+        assert reviewed == [1, 2, 3]
+        run_assessment(github, SNAPSHOT, model, tools=tools)
 
-    assert reviewed == [1, 2, 3]
-    for control in interrupted.controls[2:4]:
-        assert control.finding.status == "UNKNOWN"
-        assert control.finding.reason == "budget"
-        assert control.finding.coverage.partial == ("README.md",)
+    assert reviewed == [1, 2, 3, 1, 2, 3]
     for control in completed.controls[2:4]:
         assert control.finding.status == "FAIL"
         assert control.finding.coverage.complete
         assert control.finding.coverage.reviewed == ("README.md",)
+
+
+def test_assessment_reviews_a_cached_file_for_a_newly_relevant_control(monkeypatch):
+    monkeypatch.setattr(evidence_tools, "EVIDENCE_BUDGET", 55)
+    model_path = "docs/model.md"
+    overview = "docs/overview.md"
+    guide = "docs/guide.md"
+    reviewed_for = []
+
+    def reply(messages, info):
+        output = info.output_tools[0]
+        if info.function_tools:
+            selection = {"model_documentation": [model_path], "ai_transparency": [guide, overview]}
+            return ModelResponse(parts=[ToolCallPart(output.name, selection)])
+
+        context = json.loads(next(part.content for message in messages for part in message.parts
+                                  if isinstance(part, UserPromptPart)))
+        if "accepted" in output.parameters_json_schema["properties"]:
+            return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["ai_transparency"]})])
+
+        decisions = {}
+        for control, paths in context["review_paths"].items():
+            decisions[control] = {"status": "FAIL"}
+            if model_path not in paths:
+                continue
+            reviewed_for.append(control)
+            if control == "ai_transparency":
+                model_source = next(source for source in context["sources"] if source["path"] == model_path)
+                decisions[control] = {"status": "PASS", "citations": [
+                    {"evidence_id": model_source["evidence_id"], "start_line": line, "end_line": line, "kind": kind}
+                    for line, kind in [(1, "intended_use"), (2, "limitation")]
+                ]}
+        return ModelResponse(parts=[ToolCallPart(output.name, decisions)])
+
+    with repo_transport(objective=True, documents={
+        "README.md": "# Demo\nInstallation instructions only.",
+        model_path: "For speech transcription.\nPoor for noisy recordings.",
+        guide: "Basic guidance for installing packages.",
+        overview: "The [Model Card](model.md) has details.",
+    }) as transport, AgentRuntime(FunctionModel(reply)) as model:
+        downloads = []
+        transport.event_hooks["request"].append(lambda request: downloads.append(request.url.path))
+        result = run_assessment(GitHubClient(transport), SNAPSHOT, model)
+
+    finding = result.controls[3].finding
+    assert reviewed_for == ["model_documentation", "ai_transparency"]
+    assert finding.status == "PASS"
+    assert model_path in finding.coverage.reviewed
+    assert [citation.source_url for citation in finding.citations] == [
+        SNAPSHOT.file_url(model_path, line=1), SNAPSHOT.file_url(model_path, line=2),
+    ]
+    assert downloads.count(f"/repos/{SNAPSHOT.repository.full_name}/contents/{model_path}") == 1
 
 
 def test_assessment_recovery_reads_a_discovered_model_card():
@@ -386,7 +455,7 @@ def test_assessment_recovery_reads_a_discovered_model_card():
             return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
         if info.function_tools:
             if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
-                return ModelResponse(parts=[ToolCallPart("list_candidate_documents", {})])
+                return ModelResponse(parts=[ToolCallPart("list_repository_files", {})])
             return ModelResponse(parts=[ToolCallPart(output.name, {})])
         prompt = next(part.content for message in messages for part in message.parts
                       if isinstance(part, UserPromptPart))
@@ -456,15 +525,7 @@ def test_assessment_recovers_truncated_draft_without_duplicate_evidence():
             return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
 
         if info.function_tools:
-            assert info.model_settings["max_tokens"] == 4096
-            completed = {part.tool_name for message in messages for part in message.parts
-                         if isinstance(part, ToolReturnPart)}
-            if "read_document" not in completed:
-                return ModelResponse(parts=[ToolCallPart("read_document", {"path": "model-card.md"})])
-            if "search_repository_evidence" not in completed:
-                return ModelResponse(parts=[
-                    ToolCallPart("search_repository_evidence", {"query": "speech recognition"}),
-                ])
+            assert info.model_settings["max_tokens"] == 8192
             raise OutputTokenLimitExceeded("An incomplete provider response")
 
         assert info.model_settings["max_tokens"] == 8192
@@ -478,7 +539,7 @@ def test_assessment_recovers_truncated_draft_without_duplicate_evidence():
             "model_documentation": {"status": "PASS", "citations": [{
                 "evidence_id": "file:model-card.md", "start_line": 1, "end_line": 1, "kind": "model_card",
             }]},
-            "ai_transparency": {"status": "UNKNOWN"},
+            "ai_transparency": {"status": "FAIL"},
         })])
 
     with repo_transport(objective=True, documents={
@@ -493,7 +554,7 @@ def test_assessment_recovers_truncated_draft_without_duplicate_evidence():
     assert finding.source_url == SNAPSHOT.file_url("model-card.md", line=1)
 
 
-@pytest.mark.parametrize("truncated_phase", ["drafting", "batch", "verification"])
+@pytest.mark.parametrize("truncated_phase", ["discovery", "batch", "verification"])
 def test_assessment_reports_persistent_truncation(truncated_phase):
     def reply(messages, info):
         output = info.output_tools[0]
@@ -501,14 +562,17 @@ def test_assessment_reports_persistent_truncation(truncated_phase):
             if truncated_phase == "verification":
                 raise OutputTokenLimitExceeded("An incomplete provider response")
             return ModelResponse(parts=[ToolCallPart(output.name, {"accepted": ["model_documentation"]})])
-        if not info.function_tools or truncated_phase == "drafting":
+        if info.function_tools:
+            if truncated_phase == "discovery":
+                raise OutputTokenLimitExceeded("An incomplete provider response")
+            return ModelResponse(parts=[ToolCallPart(output.name, {})])
+        if truncated_phase == "batch":
             raise OutputTokenLimitExceeded("An incomplete provider response")
-        if not any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
-            return ModelResponse(parts=[ToolCallPart("read_document", {"path": "model-card.md"})])
         def cite(line, kind):
             return {"evidence_id": "file:model-card.md", "start_line": line, "end_line": line, "kind": kind}
 
-        decisions = {"model_documentation": {"status": "PASS", "citations": [cite(1, "model_card")]}}
+        decisions = {"model_documentation": {"status": "PASS", "citations": [cite(1, "model_card")]},
+                     "ai_transparency": {"status": "FAIL"}}
         if truncated_phase == "verification":
             decisions["ai_transparency"] = {
                 "status": "PASS", "citations": [cite(2, "intended_use"), cite(3, "limitation")],
@@ -525,7 +589,7 @@ def test_assessment_reports_persistent_truncation(truncated_phase):
     objective = (*result.controls[:2], result.controls[-1])
     assert [finding.status for _, _, finding in objective] == ["PASS", "PASS", "FAIL"]
     card, transparency = (finding for _, _, finding in result.controls[2:4])
-    if truncated_phase == "batch":
+    if truncated_phase == "discovery":
         assert card.status == "PASS"
     else:
         assert card.status == "UNKNOWN"

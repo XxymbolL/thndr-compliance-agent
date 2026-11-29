@@ -14,6 +14,10 @@ _request_deadline: ContextVar[float | None] = ContextVar("request_deadline", def
 logger = logging.getLogger("thndr_compliance")
 
 
+class AssessmentPaused(RuntimeError):
+    """The local assessment deadline interrupted work that can be resumed."""
+
+
 @contextmanager
 def request_until(deadline: float) -> Iterator[None]:
     existing = _request_deadline.get()
@@ -43,6 +47,8 @@ class TurnBudget:
         return self.started + self.seconds
 
     def phase_deadline(self, phase: Phase) -> float:
+        if self.kind == "assessment":
+            return self.deadline
         reserve = min(30.0, self.seconds * 0.2)
         if phase == "verification":
             return self.deadline
@@ -50,6 +56,10 @@ class TurnBudget:
 
     def has_time(self, phase: Phase) -> bool:
         return monotonic() < self.phase_deadline(phase)
+
+    def check_assessment_deadline(self) -> None:
+        if self.kind == "assessment" and not self.has_time("verification"):
+            raise AssessmentPaused("Assessment paused at the time limit.")
 
     def expiration_message(self, phase: Phase) -> str:
         self.expired_phases.add(phase)

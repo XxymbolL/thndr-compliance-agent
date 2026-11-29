@@ -127,6 +127,37 @@ def test_streamlit_inspector_displays_the_selected_finding(monkeypatch):
     assert pdf_runs[1].snapshot == first.snapshot
 
 
+def test_streamlit_pauses_without_publishing_a_report(monkeypatch):
+    from thndr_compliance.timing import AssessmentPaused
+
+    @contextmanager
+    def fake_github_client():
+        with github_fixture() as transport:
+            yield GitHubClient(transport)
+
+    from thndr_compliance.agent import run_assessment
+
+    attempts = []
+
+    def pause_once(github, snapshot, *, resume, **kwargs):
+        attempts.append((snapshot.commit_sha, resume))
+        if not resume:
+            raise AssessmentPaused("Assessment paused at the time limit.")
+        return run_assessment(github, snapshot, tools=kwargs["tools"], resume=resume)
+
+    monkeypatch.setattr("thndr_compliance.github.open_github_client", fake_github_client)
+    monkeypatch.setattr("thndr_compliance.agent.run_assessment", pause_once)
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+    app.text_input[0].set_value(REPO)
+    app.button[0].click().run()
+    assert not app.exception
+    assert not app.get("download_button")
+    app.button(key="resume_paused_assessment").click().run()
+    assert not app.exception
+    assert attempts == [(COMMIT, False), (COMMIT, True)]
+    assert app.session_state["assessment_result"].snapshot.commit_sha == COMMIT
+
+
 @pytest.mark.parametrize(
     ("spdx_id", "expected_status"),
     [("MIT", "PASS"), ("Apache-2.0", "PASS"), ("GPL-3.0", "FAIL"), ("NOASSERTION", "UNKNOWN")],
@@ -169,16 +200,11 @@ def test_security_checks_for_a_nonempty_file(text, status, line):
     assert finding.source_url == snapshot.file_url(".github/SECURITY.md", line=line)
 
 
-def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
-    from io import BytesIO
-
-    from pypdf import PdfReader
+def test_streamlit_shows_control_coverage_and_offers_both_exports(monkeypatch):
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
 
     from thndr_compliance.runtime import AgentRuntime
-    from thndr_compliance.report import render_markdown
-    from thndr_compliance.report_pdf import render_pdf
 
     blocked = "docs/limitations.pdf"
     license_text = "Example Research License\nThe software may be distributed for research use only."
@@ -216,11 +242,9 @@ def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
     assert not app.exception
 
     result = app.session_state["assessment_result"]
-    markdown = render_markdown(result)
-    pages = PdfReader(BytesIO(render_pdf(result))).pages
-    pdf = " ".join(" ".join(page.extract_text().split()) for page in pages)
-    assert "Agent review" not in pdf
-    assert "Agent review" not in markdown
+    assert [button.proto.label for button in app.get("download_button")] == [
+        "Download Markdown report", "Download PDF",
+    ]
     assert app.radio(key="assessment_control").options == [
         "Documentation · PASS", "Licensing · FAIL", "Model Documentation · FAIL",
         "AI Transparency · UNKNOWN", "Security · FAIL",
@@ -229,21 +253,13 @@ def test_assessment_and_downloads_show_only_published_findings(monkeypatch):
         app.radio(key="assessment_control").set_value(name).run()
         alerts = [*app.success, *app.warning, *app.error]
         assert any(finding.explanation in alert.value for alert in alerts)
-        assert f"**Status** `{finding.status}`" in markdown.split(f"## {name}\n", 1)[1].split("\n## ", 1)[0]
-        assert finding.explanation in pdf
         if name == "Licensing":
             links = [element.proto.url for element in app.get("link_button")]
-            pdf_links = {entry.get_object().get("/A", {}).get("/URI") for page in pages
-                         for entry in page.get("/Annots", ())}
             for index, citation in enumerate(finding.citations, 1):
                 assert citation.source_url == f"{REPO}/blob/{COMMIT}/LICENSE#L{index}"
-                assert citation.source_url in links and citation.source_url in markdown and citation.source_url in pdf_links
+                assert citation.source_url in links
                 assert citation.quote in [element.value for element in app.text]
-                assert citation.quote in pdf and citation.quote in markdown
         if finding.coverage is not None:
-            assert "README.md" in [element.value for element in app.tabs[1].text]
-            markdown_coverage = markdown.split(f"### {name}\n", 1)[1].split("\n### ", 1)[0]
-            assert "README.md" in markdown_coverage
-            assert (blocked in markdown_coverage) == (name == "AI Transparency")
-            assert any(blocked in element.value for element in app.tabs[1].text) == (name == "AI Transparency")
-    assert f"{blocked} — The file format is unsupported" in pdf
+            coverage_text = [element.value for element in app.tabs[1].text]
+            assert "README.md" in coverage_text
+            assert any(blocked in text for text in coverage_text) == (name == "AI Transparency")

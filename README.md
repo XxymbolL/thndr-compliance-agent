@@ -8,7 +8,7 @@ The sample assessment found **4 PASS, 1 FAIL, and 0 UNKNOWN**. The Security chec
 
 [Markdown report](reports/whisper.md) · [PDF report](reports/whisper.pdf)
 
-![Whisper assessment showing five control results and document coverage](demo/whisper-assessment.png)
+![Whisper assessment showing five control results and the Security finding](demo/whisper-assessment.png)
 
 <details>
 <summary>Chat demo</summary>
@@ -47,7 +47,7 @@ python -m streamlit run app.py
 2. Select a control to inspect its evidence, decision, and remediation. Download the report as Markdown or PDF.
 3. In **Chat**, ask “What does the model card say about hallucinations?” Open **Sources** to check the citations.
 
-**Retry at this commit** resumes an incomplete review at the same revision using progress from the current session.
+**Run assessment** starts a new evaluation. **Retry at this commit** resumes a paused or incomplete review using the current session's progress.
 
 ## Controls
 
@@ -59,15 +59,15 @@ python -m streamlit run app.py
 | AI Transparency | Repository documents identify a specific intended use or audience and a concrete limitation for the same model. |
 | Security | The first existing file at `.github/SECURITY.md`, `SECURITY.md`, or `docs/SECURITY.md` contains non-whitespace text. |
 
-**FAIL** means completed checks establish a gap. **UNKNOWN** means incomplete evidence or verification prevents a decision.
+**FAIL** means the completed review found missing or insufficient evidence. **UNKNOWN** means a necessary document read or API failure prevented a decision. The overall time limit pauses the run and preserves progress for retry.
 
 ## Architecture
 
 Streamlit runs the Python backend in one process to keep setup simple. Each session keeps its assessment and chat tied to one Git commit so citations remain reproducible as the default branch changes.
 
-Python checks the README, license, and `SECURITY.md` through GitHub REST. The agent reviews the pinned license text when GitHub cannot identify it. A Pydantic AI agent filters paths in the pinned file tree and opens relevant documents during assessment. Python validates citation ranges, and a tool-free model pass checks whether the cited evidence supports the finding or chat claim.
+Python checks the README, license, and `SECURITY.md` through GitHub REST. The agent reviews the pinned license text when GitHub cannot identify it. A Pydantic AI agent searches pages of the pinned file tree and selects likely documents, including ordinary documentation under directories such as `docs/`. Python validates citation ranges, and a tool-free model pass checks whether the cited evidence supports the finding or chat claim.
 
-A document-based **FAIL** requires a complete inventory and full review of the control’s evidence. Model Documentation checks the main README for a Model Card section, conventionally named cards, and files the README explicitly links as model cards. AI Transparency also checks named intended-use and limitations documents and disclosure links from the README or cards. The assessment continues through these sources in batches. **UNKNOWN** identifies the required evidence or verification that could not be completed.
+A document-based **FAIL** requires a completed search of the control’s relevant evidence. The review considers the README, plausible model cards, relevant documentation directories, and labeled same-repository links. It reads selected documents in batches and records coverage for each control.
 
 ## Tests
 

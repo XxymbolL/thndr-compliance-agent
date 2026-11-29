@@ -273,7 +273,7 @@ def ask(
             try:
                 draft = runtime.run(
                     CHAT_INSTRUCTIONS, json.dumps(context), ChatDraft, turn=turn, phase="drafting",
-                    tools=framework_tools(tools, turn, on_activity, chat=True), request_limit=5, validate=validate_draft,
+                    tools=framework_tools(tools, turn, on_activity, mode="chat"), request_limit=5, validate=validate_draft,
                 )
             except GatewayError as error:
                 failure = error

@@ -160,7 +160,7 @@ def test_license_lists_conflicting_root_candidates():
     with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
         finding = assess_license(snapshot, GitHubClient(transport).get_license(snapshot))
 
-    assert finding.status == "UNKNOWN"
+    assert finding.status == "FAIL"
     assert "COPYING, LICENSE-MIT" in finding.explanation
     assert finding.source_url.endswith(f"/tree/{COMMIT}")
 

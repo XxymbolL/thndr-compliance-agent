@@ -234,8 +234,7 @@ def _coverage(result: AssessmentResult, styles: dict[str, ParagraphStyle]) -> li
     story = [Paragraph("Evidence coverage", styles["section"]),
              Paragraph(COVERAGE_DESCRIPTION, styles["coverage_intro"])]
     for name, coverage in entries:
-        if name is not None:
-            story.append(Paragraph(_text(name), styles["label"]))
+        story.append(Paragraph(_text(name), styles["label"]))
         sections = coverage.sections()
         if not sections:
             story.append(Paragraph("No candidate documents were found.", styles["small"]))

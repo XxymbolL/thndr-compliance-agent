@@ -14,14 +14,14 @@ SCOPE_AND_METHOD = (
     "The Thndr repository rubric evaluates five controls against public evidence at the assessed commit. "
     "Security checks the first existing SECURITY.md at the supported paths for non-whitespace text.",
     "Python checks Documentation, Licensing, and Security using evidence from GitHub REST. The agent reviews "
-    "the pinned license text when GitHub cannot identify it. The agent also reviews Model Documentation and AI "
-    "Transparency. Python verifies citations at the assessed commit and requires full review of in-scope "
-    "documents before publishing an absence-based finding.",
+    "the pinned license text when GitHub cannot identify it. For Model Documentation and AI Transparency, "
+    "the agent selects likely evidence from the pinned file tree. Python checks the cited passages and "
+    "records which files were reviewed.",
 )
 STATUS_DEFINITIONS = {
     "PASS": "the evidence supports the criterion.",
-    "FAIL": "completed checks identified a gap.",
-    "UNKNOWN": "incomplete evidence or verification prevented a decision.",
+    "FAIL": "the completed review found missing or insufficient evidence.",
+    "UNKNOWN": "a necessary document read or API failure prevented a decision.",
 }
 
 
@@ -46,12 +46,9 @@ def citation_label(citation: Citation, number: int) -> str:
     return CITATION_LABELS.get(citation.kind, f"Open evidence {number}")
 
 
-def coverage_entries(result: AssessmentResult) -> tuple[tuple[str | None, ReviewCoverage], ...]:
-    entries = tuple((control.name, control.finding.coverage) for control in result.controls
-                    if control.finding.coverage is not None)
-    if entries or result.coverage is None:
-        return entries
-    return ((None, result.coverage),)
+def coverage_entries(result: AssessmentResult) -> tuple[tuple[str, ReviewCoverage], ...]:
+    return tuple((control.name, control.finding.coverage) for control in result.controls
+                 if control.finding.coverage is not None)
 
 
 def _plain(text: str) -> str:
@@ -105,8 +102,7 @@ def render_markdown(result: AssessmentResult) -> str:
     if entries := coverage_entries(result):
         lines.extend(["", "## Evidence coverage", "", COVERAGE_DESCRIPTION])
         for name, coverage in entries:
-            if name is not None:
-                lines.extend(["", f"### {_plain(name)}"])
+            lines.extend(["", f"### {_plain(name)}"])
             sections = coverage.sections()
             if not sections:
                 lines.extend(["", "No candidate documents were found."])

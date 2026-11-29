@@ -202,6 +202,9 @@ def test_assessment_links_to_the_pinned_tree_when_no_sources_qualify():
 
 
 @pytest.mark.parametrize(("path", "readme", "truncated", "statuses"), [
+    ("scripts/check-model-limitations.ts", "# Demo", False, ("FAIL", "FAIL")),
+    ("scripts/limitations.js", "# Demo", False, ("FAIL", "FAIL")),
+    ("tools/model-card.ts", "# Demo", False, ("FAIL", "FAIL")),
     ("examples/demo.ipynb", "# Demo", False, ("FAIL", "FAIL")),
     ("examples/MODEL_CARD.ipynb", "# Demo", False, ("UNKNOWN", "UNKNOWN")),
     ("docs/demo.ipynb", "# Demo", False, ("FAIL", "FAIL")),
@@ -215,7 +218,7 @@ def test_assessment_links_to_the_pinned_tree_when_no_sources_qualify():
 ])
 def test_assessment_scopes_unsupported_sources_before_publishing_absence(path, readme, truncated, statuses):
     def reply(messages, info):
-        decisions = {} if info.function_tools else {
+        decisions = {"ai_transparency": [path]} if info.function_tools else {
             "model_documentation": {"status": "FAIL"},
             "ai_transparency": {"status": "FAIL"},
         }
@@ -230,6 +233,8 @@ def test_assessment_scopes_unsupported_sources_before_publishing_absence(path, r
         finding = control.finding
         assert finding.status == status
         assert finding.coverage.complete == (status == "FAIL")
+        if status == "FAIL":
+            assert finding.coverage.reviewed == ("README.md",)
         if status == "UNKNOWN":
             assert ("truncated" if truncated else path) in finding.explanation
 
@@ -249,9 +254,8 @@ def test_unsupported_document_scope_uses_disclosure_links(readme, complete):
         assert coverage.outside_scope == ((pdf,) if complete else ())
 
 
-def test_assessment_filters_all_paths_without_fetching_documents():
-    target = "references/model-overview.md"
-
+@pytest.mark.parametrize("target", ["references/model-overview.md", "docs/model-overview"])
+def test_assessment_filters_all_paths_without_fetching_documents(target):
     def reply(messages, info):
         if not info.function_tools:
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {

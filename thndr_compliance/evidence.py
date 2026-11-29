@@ -227,10 +227,10 @@ class EvidenceCatalog:
         if self.inventory_pending:
             try:
                 self._inventory = self._github.list_files(self.snapshot)
-                self._named_cards = tuple(sorted(path for path in self._inventory.paths if _named_model_card(path)))
-                self._named_disclosures = tuple(sorted(
-                    path for path in self._inventory.paths if named_transparency_kind(path)
-                ))
+                documents = sorted(path for path in self._inventory.paths
+                                   if _is_assessment_document(path, identified=True))
+                self._named_cards = tuple(path for path in documents if _named_model_card(path))
+                self._named_disclosures = tuple(path for path in documents if named_transparency_kind(path))
             except GitHubError as error:
                 self._inventory_error = str(error)
                 if isinstance(error, GitHubRateLimit):
@@ -253,7 +253,7 @@ class EvidenceCatalog:
         self._load_inventory()
         paths = self._inventory.paths if self._inventory is not None else ()
         if project_documents:
-            paths = tuple(path for path in paths if _is_document(path)
+            paths = tuple(path for path in paths if _is_assessment_document(path)
                           and not {"vendor", "third_party", "node_modules"}.intersection(path.casefold().split("/")[:-1]))
         matching = filter_document_paths(tuple(sorted(paths)), query)
         page = matching[offset:offset + 40]
@@ -267,8 +267,10 @@ class EvidenceCatalog:
     def assessment_scope(self, selected: dict[str, tuple[str, ...]] | None = None) -> AssessmentScope:
         self._load_inventory()
         selected = selected or {}
-        selected_cards = selected.get("model_documentation", ())
-        selected_disclosures = selected.get("ai_transparency", ())
+        selected_cards = tuple(path for path in selected.get("model_documentation", ())
+                               if _is_assessment_document(path))
+        selected_disclosures = tuple(path for path in selected.get("ai_transparency", ())
+                                     if _is_assessment_document(path))
         try:
             self.get_readme()
         except GitHubError:
@@ -278,7 +280,7 @@ class EvidenceCatalog:
         def linked(document: DocumentEvidence | None, kind: str) -> Iterator[str]:
             if document is not None:
                 for path, kinds in self._links(document):
-                    if kind in kinds and (
+                    if kind in kinds and _is_assessment_document(path, identified=True) and (
                         self._inventory is None or not self._inventory.complete or path in self._inventory.paths
                     ):
                         yield path
@@ -639,6 +641,18 @@ def _is_document(path: str) -> bool:
             or ("." not in name and named_transparency_kind(path) is not None))
 
 
+def _is_assessment_document(path: str, *, identified: bool = False) -> bool:
+    file = PurePosixPath(path)
+    suffix = file.suffix.casefold()
+    if suffix:
+        return suffix in TEXT_EXTENSIONS or (identified and suffix in UNSUPPORTED_DOCUMENT_EXTENSIONS)
+    return identified or _is_document(path) or _in_documentation_directory(file)
+
+
+def _in_documentation_directory(file: PurePosixPath) -> bool:
+    return any(part.casefold() in DOCUMENTATION_DIRECTORIES for part in file.parts[:-1])
+
+
 def named_transparency_kind(path: str) -> str | None:
     name = re.sub(r"[-_ ]+", "-", PurePosixPath(path).stem.casefold())
     if re.fullmatch(r"(?:(?:known|model)-)?limitations?", name):
@@ -650,9 +664,8 @@ def named_transparency_kind(path: str) -> str | None:
 
 def _disclosure_document(path: str) -> bool:
     document = PurePosixPath(path)
-    directories = document.parts[:-1]
-    return (any(part.casefold() in DOCUMENTATION_DIRECTORIES for part in directories)
-            or any(MODEL_CARD.search(part) for part in (*directories, document.stem))
+    return (_in_documentation_directory(document)
+            or any(MODEL_CARD.search(part) for part in (*document.parts[:-1], document.stem))
             or named_transparency_kind(path) is not None)
 
 
